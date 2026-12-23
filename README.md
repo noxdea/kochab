@@ -294,8 +294,8 @@ The corpus contains nested settings, UTF-8 strings, and one comment per setting.
 Run `bench/benchmark.rb` on your deployment machine; these are measurements,
 not timing guarantees. CI uses three times these limits on shared runners.
 Parsing uses memory proportional to input size. Queries
-cost O(depth × log siblings). Object path lookup scans members, whereas
-byte-position queries use binary search.
+cost O(depth × log siblings) by byte position. The first path lookup in an
+object indexes its members; later ones cost O(depth).
 
 CI tests Ruby 3.1, 3.2, 3.3, 3.4, and 4.0 on Linux, macOS, and Windows. Performance
 budgets run separately on Linux with Ruby 4.0 and YJIT. Built-gem installation

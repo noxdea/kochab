@@ -8,6 +8,7 @@ module Kochab
     def initialize(text, root, errors, comments, tokens)
       @text, @root, @errors, @comments, @tokens = text, root, errors, comments, tokens
       @floating_comments = []
+      @members = {}.compare_by_identity
     end
 
     def value
@@ -109,7 +110,7 @@ module Kochab
         case parent&.kind
         when :object
           raise TypeError, "Object path keys must be Strings" unless key.is_a?(String)
-          parent.children.reverse_each.find { |child| child.key == key }
+          (@members[parent] ||= parent.children.to_h { |child| [child.key, child] })[key]
         when :array
           raise TypeError, "Array path indices must be nonnegative Integers" unless key.is_a?(Integer) && key >= 0
           parent.children[key]
