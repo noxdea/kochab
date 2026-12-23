@@ -82,7 +82,7 @@ module Kochab
     def key_range_of: (path path) -> Range[Integer]?
     def utf16_position_at: (Integer offset) -> [Integer, Integer]
     def offset_at_utf16_position: (Integer line, Integer character) -> Integer
-    def set: (path path, value value) -> Array[TextEdit]
+    def set: (path path, value value, ?create_parents: bool) -> Array[TextEdit]
     def remove: (path path) -> Array[TextEdit]
     def insert: (path path, value value, ?after: String?) -> Array[TextEdit]
     def format: (?indent: Integer, ?keep_blank_lines: Integer) -> String

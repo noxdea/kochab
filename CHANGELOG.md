@@ -9,6 +9,8 @@
 - Parse faster by reading plain strings and numbers directly.
 - Look up object members by key instead of scanning them, so validating wide
   objects takes time proportional to their size.
+- Add `Document#set(path, value, create_parents: true)`, which adds the missing
+  objects above a new member in the same edit.
 - Add `Schema.from_json_schema(hash, strict: true)`, which also enforces `const`,
   `multipleOf`, `pattern`, `uniqueItems`, `contains`, `prefixItems`,
   `patternProperties`, `propertyNames`, `dependentRequired`, `allOf`, `anyOf`,

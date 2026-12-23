@@ -245,6 +245,7 @@ Comment text always retains its original delimiters and bytes.
 
 ```ruby
 doc.set(["editor", "font_size"], 14)                 # replace one value
+doc.set(["terminal", "shell"], "zsh", create_parents: true) # adds "terminal" too
 doc.insert(["editor", "language"], "ja", after: "theme")
 doc.remove(["editor", "theme"])                      # delete member + comma
 doc.insert(["recent_files", 0], "/tmp/notes.txt")     # insert into an array
@@ -253,7 +254,9 @@ doc.set([], {"new_root" => true})                     # replace the root
 
 Each method returns `TextEdit` objects with `offset`, `length`, and `text`.
 `set` changes only the value's byte span and can repair an unfinished value;
-it inserts a missing final member when its parent exists. `insert` rejects an
+it inserts a missing final member when its parent exists. With
+`create_parents: true` it also adds the missing objects above that member, but
+never replaces a value that is not an object. `insert` rejects an
 existing object key; omitted `after` appends. `remove` removes every duplicate
 occurrence of the requested object key; an absent key is a no-op.
 

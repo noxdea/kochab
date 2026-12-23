@@ -87,6 +87,24 @@ class EditingTest < Minitest::Test
     assert_equal 'x', Kochab.apply('🙂', [edit.call(0, 4, 'x')])
   end
 
+  def test_set_can_create_missing_parents
+    {
+      ["{}", ["a", "b", "c"]] => '{"a": {"b":{"c":1}}}',
+      ["{\n  // kept\n  \"a\": {\n    \"x\": 0 // too\n  }\n}\n", ["a", "b", "c"]] =>
+        "{\n  // kept\n  \"a\": {\n    \"x\": 0, // too\n    \"b\": {\"c\":1}\n  }\n}\n",
+      ['{"a": []}', ["a", 0, "b"]] => '{"a": [{"b":1}]}',
+      ['{"a": {"b": 2}}', ["a", "b"]] => '{"a": {"b": 1}}',
+      ['{"a": {}}', ["a", "b"]] => '{"a": {"b": 1}}'
+    }.each do |(text, path), expected|
+      assert_equal expected, Kochab.apply(text, Kochab.parse(text).set(path, 1, create_parents: true))
+    end
+    doc = Kochab.parse('{"a": 1, "list": []}')
+    [["a", "b"], ["a", "b", "c"], ["missing", 0]].each do |path|
+      assert_raises(KeyError) { doc.set(path, 1, create_parents: true) }
+    end
+    assert_raises(IndexError) { doc.set(["list", 3, "b"], 1, create_parents: true) }
+  end
+
   def test_editing_rejects_invalid_paths_and_unsafe_values
     doc = Kochab.parse('{"a":[]}')
     assert_raises(KeyError) { doc.set(["missing", "value"], 1) }

@@ -4,9 +4,16 @@ module Kochab
   class Document
     # Replace the value at path, or insert a missing final object member.
     # Only the value's bytes are replaced; adjacent trivia is never included.
-    def set(path, value)
+    # With create_parents, missing objects on the way to the member are added too.
+    def set(path, value, create_parents: false)
       entry = find_node(path)
-      return insert(path, value) unless entry
+      unless entry
+        while create_parents && path.length > 1 && path.last.is_a?(String) && !find_node(path[0...-1])
+          value = {path.last => value}
+          path = path[0...-1]
+        end
+        return insert(path, value)
+      end
 
       entry = entry.children.first if entry.kind == :property
       [TextEdit.new(offset: entry.range.begin, length: entry.range.size, text: JSON.generate(value))]
