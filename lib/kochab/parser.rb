@@ -8,9 +8,14 @@ module Kochab
       93 => :array_end, 58 => :colon, 44 => :comma}.freeze
     VALUES = [:object, :array, :string, :number, :boolean, :null].freeze
     ENDINGS = [:object_end, :array_end, :eof].freeze
+    EMPTY = [].freeze
+    private_constant :EMPTY
+
     def initialize(text, strict:, trailing_commas:, allow_nan:, max_depth:)
       @text = text.dup.force_encoding(Encoding::UTF_8).freeze
-      @scanner = StringScanner.new(@text.b)
+      @bytes = @text.b
+      @scanner = StringScanner.new(@bytes)
+      @valid_encoding = @text.valid_encoding?
       @strict, @trailing_commas, @allow_nan = strict, trailing_commas, allow_nan
       @max_depth = max_depth
       @errors, @comments, @tokens, @nodes = [], [], [], []
@@ -38,7 +43,7 @@ module Kochab
     end
 
     def scan
-      diagnose(0...@text.bytesize, :invalid_encoding, "Input is not valid UTF-8") unless @text.valid_encoding?
+      diagnose(0...@text.bytesize, :invalid_encoding, "Input is not valid UTF-8") unless @valid_encoding
       scan_bom
 
       until @scanner.eos?
@@ -57,7 +62,7 @@ module Kochab
 
     def scan_token
       start = @scanner.pos
-      byte = @scanner.peek(1).getbyte(0)
+      byte = @bytes.getbyte(start)
       if (kind = PUNCTUATION[byte])
         @scanner.pos += 1
         @tokens << Token.new(kind, start...@scanner.pos)
@@ -76,7 +81,7 @@ module Kochab
         diagnose(start...@scanner.pos, :invalid_number, "Non-finite numbers are disabled") if @strict || !@allow_nan
       elsif @scanner.scan(/-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/n)
         raw = @scanner.matched
-        value = raw.match?(/[.eE]/) ? JSON.parse(raw) : raw.to_i
+        value = raw.match?(/[.eE]/) ? raw.to_f : raw.to_i
         @tokens << Token.new(:number, start...@scanner.pos, value)
       elsif @scanner.scan(/true|false|null/n)
         raw = @scanner.matched
@@ -90,6 +95,11 @@ module Kochab
     end
 
     def scan_string(start)
+      if @valid_encoding && (length = @scanner.skip(/"[^"\\\x00-\x1f]*+"/n))
+        @tokens << Token.new(:string, start...@scanner.pos, @text.byteslice(start + 1, length - 2))
+        return
+      end
+
       valid = @scanner.scan(/"(?:[^"\\\x00-\x1f]++|\\(?:["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"/n)
       closed = valid || @scanner.scan(/"(?:[^"\\\r\n]++|\\[^\r\n])*"/n)
       @scanner.scan(/"(?:[^"\\\r\n]++|\\[^\r\n])*\\?/n) unless closed
@@ -137,9 +147,9 @@ module Kochab
       token
     end
 
-    def node(kind, range, value = nil, children = [], key_range = nil, key = nil)
+    def node(kind, range, value = nil, children = EMPTY, key_range = nil, key = nil)
       result = Node.new(kind: kind, range: range, value: value, children: children,
-        key_range: key_range, key: key, leading_comments: [])
+        key_range: key_range, key: key, leading_comments: EMPTY)
       children.each { |child| child.parent = result }
       @nodes << result
       result
@@ -264,6 +274,7 @@ module Kochab
         if previous && !previous.trailing_comment && gap_before.match?(/\A[ \t,]*\z/n)
           previous.trailing_comment = comment
         elsif following && gap_after.match?(/\A\s*\z/) && gap_after.scan(/\r\n|\r|\n/).length <= 1
+          following.leading_comments = [] if following.leading_comments.empty?
           following.leading_comments.unshift(comment)
           leading_target = following
         else
