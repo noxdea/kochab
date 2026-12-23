@@ -169,6 +169,7 @@ class SchemaTest < Minitest::Test
     assert_equal({"x_a" => 1}, schema.merge(document))
     assert_equal "extension", schema.describe(["x_a"]).description
     assert_nil schema.describe(["y"])
+    assert_nil schema.describe([0])
   end
 
   def test_json_schema_keywords_beside_a_reference_apply

@@ -201,7 +201,7 @@ module Kochab
     def child_rule(rule, part)
       case rule.field&.type || :object
       when :object
-        [rule.members(part).first, rule.children.key?(part) ? part : "*"]
+        [rule.members(part).first, rule.children.key?(part) ? part : "*"] if part.is_a?(String)
       when :map
         [rule.item, rule.prefix.length] if part.is_a?(String)
       when :array
