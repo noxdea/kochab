@@ -26,10 +26,10 @@ module Kochab
       result = copy(previous)
       changed = layer.empty?
       layer.each do |name, value|
-        child = rule.children[name]
-        child ||= rule.additional if rule.additional.is_a?(Rule)
+        child, *others = rule.members(name)
         if child
           merged, valid = merge_value(result.fetch(name, UNSET), value, child)
+          valid &&= others.all? { |other| valid_value?(other, merged) }
           result[name] = merged if valid
           changed ||= valid
         elsif rule.additional

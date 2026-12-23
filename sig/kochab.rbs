@@ -90,7 +90,7 @@ module Kochab
 
   class Schema
     def self.define: () { (Builder) -> void } -> Schema
-    def self.from_json_schema: (Hash[String, value] hash) -> Schema
+    def self.from_json_schema: (Hash[String, value] hash, ?strict: bool) -> Schema
     def validate: (Document document) -> Array[Diagnostic]
     def defaults: () -> Hash[String, value]
     def merge: (*(Document | Hash[String, value]) documents) -> Hash[String, value]

@@ -5,8 +5,17 @@ module Kochab
   class Schema
     UNSET = Object.new.freeze
     TYPES = %i[any array boolean integer map null number object string].freeze
-    Rule = Struct.new(:field, :children, :item, :additional, :required, :constraints,
-      :default_set, :default, keyword_init: true)
+    Rule = Struct.new(:field, :children, :patterns, :prefix, :item, :additional, :required, :constraints,
+      :default_set, :default, keyword_init: true) do
+      # Rules for an object member, most specific first. Empty when undeclared.
+      def members(name)
+        matching = patterns.filter_map { |pattern, rule| rule if Schema.match?(pattern, name) }
+        found = [children[name], *matching].compact
+        found.empty? && additional.is_a?(Rule) ? [additional] : found
+      end
+
+      def element(index) = prefix[index] || item
+    end
     private_constant :UNSET, :TYPES, :Rule
 
     def self.define(&block)
@@ -17,10 +26,11 @@ module Kochab
       new(rule(nil, :object, children: builder.rules))
     end
 
-    def self.from_json_schema(hash)
+    # Without strict, keywords added after 0.2.0 are ignored as they were then.
+    def self.from_json_schema(hash, strict: false)
       raise TypeError, "JSON Schema must be a Hash" unless hash.is_a?(Hash)
 
-      compiler = JsonCompiler.new(hash)
+      compiler = JsonCompiler.new(hash, strict: strict)
       root = compiler.compile_root
       new(root)
     end
@@ -46,7 +56,7 @@ module Kochab
 
     class << self
       def rule(field, type, children: [], item: nil, additional: true, required: [], constraints: {}, default_set: false)
-        Rule.new(field: field, children: children.to_h { |child| [child.field.path.last, child] }.freeze, item: item, additional: additional,
+        Rule.new(field: field, children: children.to_h { |child| [child.field.path.last, child] }.freeze, patterns: [].freeze, prefix: [].freeze, item: item, additional: additional,
           required: required.freeze, constraints: constraints.freeze, default_set: default_set,
           default: default_set ? field&.default : nil)
       end
@@ -82,6 +92,13 @@ module Kochab
         when Hash then :object
         else :any
         end
+      end
+
+      # A pattern that exceeds its time limit is reported as not matching.
+      def match?(pattern, text)
+        pattern.match?(text)
+      rescue RegexpError
+        false
       end
 
       def public_item(rule)
@@ -128,8 +145,8 @@ module Kochab
       seen[rule.object_id] = true
       own = rule.field ? [rule.field] : []
       own + rule.children.values.flat_map { |child| collect_fields(child, seen) } +
-        (rule.item.is_a?(Rule) ? collect_fields(rule.item, seen) : []) +
-        (rule.additional.is_a?(Rule) ? collect_fields(rule.additional, seen) : [])
+        [*rule.patterns.map(&:last), *rule.prefix, rule.item, rule.additional].grep(Rule)
+          .flat_map { |nested| collect_fields(nested, seen) }
     end
 
     def default_for(rule, ancestors = {})
@@ -155,13 +172,13 @@ module Kochab
         type = rule.field&.type || :object
         case type
         when :object
-          rule.children[part] || (rule.additional if rule.additional.is_a?(Rule))
+          rule.members(part).first
         when :map
           return nil unless part.is_a?(String)
           rule.item
         when :array
           return nil unless part.is_a?(Integer) && part >= 0
-          rule.item
+          rule.element(part)
         end
       end
     end

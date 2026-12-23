@@ -171,7 +171,31 @@ values["minimap"]                      # {"enabled"=>true, "width"=>120}
 `Schema.from_json_schema(hash)` imports the settings-oriented JSON Schema
 subset: local references, object properties, required names, array items,
 additional properties, primitive and nullable types, defaults, descriptions,
-deprecation, enums, numeric bounds, and collection/string size bounds.
+deprecation, enums, numeric bounds, and collection/string size bounds. It
+ignores every other keyword. Pass `strict: true` to enforce more of them:
+
+- `const`, `multipleOf`, `pattern`, `uniqueItems`, and `contains`
+- `prefixItems`, or an `items` array with `additionalItems`
+- `patternProperties`, `propertyNames`, and `dependentRequired`
+- `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, and boolean schemas
+- keywords beside `$ref`, and `required` or `items` without a `type`
+
+```ruby
+schema = Kochab::Schema.from_json_schema({
+  "type" => "object",
+  "properties" => {"theme" => {"anyOf" => [{"type" => "null"}, {"type" => "string", "pattern" => "^[a-z-]+$"}]}}
+}, strict: true)
+schema.validate(Kochab.parse('{"theme": "Solarized!"}')).map(&:message)
+# => ["Must match one of the allowed schemas"]
+```
+
+Strict imports raise `ArgumentError` for an external reference or a pattern Ruby
+cannot compile, and still ignore keywords not listed here, such as `format`. A
+schema with `properties` or `additionalProperties` but no `type` accepts only
+objects, and `integer` rejects `1.0`. `describe` and `fields` cover properties
+and items, not fields declared inside `allOf` and the other combining keywords.
+A pattern match that takes longer than one second counts as a mismatch. Ruby 3.1
+has no such time limit, so do not import untrusted schemas there.
 
 ## Parsing and Recovery
 
