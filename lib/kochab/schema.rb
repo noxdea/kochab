@@ -38,7 +38,6 @@ module Kochab
     def initialize(root)
       @root = root
       validate_defaults!
-      @fields = collect_fields(root).freeze
     end
 
     def defaults
@@ -46,12 +45,15 @@ module Kochab
     end
 
     def describe(path)
-      rule = find_rule(path)
-      rule&.field
+      rule, found = find_rule(path)
+      rule && located_field(rule, found)
     end
 
+    # Collected on first use, since there is one field for every path.
     def fields
-      @fields.dup
+      fields = @fields || collect_fields(@root).freeze
+      @fields = fields unless frozen?
+      fields.dup
     end
 
     class << self
@@ -139,21 +141,29 @@ module Kochab
       raise ArgumentError, "Invalid schema default at #{diagnostics.first.path.join(".")}: #{diagnostics.first.message}"
     end
 
-    def collect_fields(rule, seen = {})
-      return [] if seen[rule.object_id]
+    def collect_fields(rule, path = [], ancestors = {}, fields = [])
+      return fields if ancestors[rule.object_id]
 
-      seen[rule.object_id] = true
-      own = rule.field ? [rule.field] : []
-      own + rule.children.values.flat_map { |child| collect_fields(child, seen) } +
-        [*rule.patterns.map(&:last), *rule.prefix, rule.item, rule.additional].grep(Rule)
-          .flat_map { |nested| collect_fields(nested, seen) }
+      ancestors[rule.object_id] = true
+      fields << located_field(rule, path) if rule.field
+      nested = [*rule.children, *rule.patterns.map { |_, child| ["*", child] },
+        *rule.prefix.each_with_index.map { |child, index| [index, child] }, [rule.prefix.length, rule.item], ["*", rule.additional]]
+      nested.each { |part, child| collect_fields(child, path + [part], ancestors, fields) if child.is_a?(Rule) }
+      ancestors.delete(rule.object_id)
+      fields
+    end
+
+    # Imported rules are shared between paths, so their fields have none.
+    def located_field(rule, path)
+      field = rule.field
+      return field if field.nil? || field.path
+
+      field.dup.tap { |located| located.path = self.class.frozen_copy(path) }.freeze
     end
 
     def default_for(rule, ancestors = {})
       return copy(rule.default) if rule.default_set
-
-      return unless [:object, :map].include?(rule.field&.type || :object)
-      return if ancestors[rule.object_id]
+      return unless default_below?(rule, ancestors.dup)
 
       ancestors[rule.object_id] = true
       values = rule.children.each_with_object({}) do |(name, child), result|
@@ -161,25 +171,41 @@ module Kochab
         result[name] = value unless value.nil? && !child.default_set
       end
       ancestors.delete(rule.object_id)
-      values.empty? ? nil : values
+      values
     end
 
+    # Avoids walking every path through definitions that refer to each other.
+    def default_below?(rule, seen)
+      return true if rule.default_set
+      return false if seen[rule.object_id] || ![:object, :map].include?(rule.field&.type || :object)
+
+      seen[rule.object_id] = true
+      rule.children.each_value.any? { |child| default_below?(child, seen) }
+    end
+
+    # Returns the rule and the path of its field. A path that returns to a
+    # definition it is already inside leads to the field of that definition.
     def find_rule(path)
       raise TypeError, "path must be an Array" unless path.is_a?(Array)
 
-      path.reduce(@root) do |rule, part|
-        return nil unless rule
-        type = rule.field&.type || :object
-        case type
-        when :object
-          rule.members(part).first
-        when :map
-          return nil unless part.is_a?(String)
-          rule.item
-        when :array
-          return nil unless part.is_a?(Integer) && part >= 0
-          rule.element(part)
-        end
+      path.reduce([[@root, []]]) do |trail, part|
+        rule, found = trail.last
+        child, name = child_rule(rule, part)
+        return nil unless child
+
+        known = trail.index { |ancestor, _| ancestor.equal?(child) }
+        known ? trail.first(known + 1) : trail + [[child, found + [name]]]
+      end.last
+    end
+
+    def child_rule(rule, part)
+      case rule.field&.type || :object
+      when :object
+        [rule.members(part).first, rule.children.key?(part) ? part : "*"]
+      when :map
+        [rule.item, rule.prefix.length] if part.is_a?(String)
+      when :array
+        [rule.element(part), [part, rule.prefix.length].min] if part.is_a?(Integer) && part >= 0
       end
     end
 

@@ -4,6 +4,8 @@
 
 - Fix recursive JSON Schemas: a definition referenced under several property
   names is validated under each of them, and `"$ref": "#"` no longer raises.
+- Import JSON Schemas whose definitions refer to each other without expanding
+  every path through them, which took factorial time.
 - Parse faster by reading plain strings and numbers directly.
 - Look up object members by key instead of scanning them, so validating wide
   objects takes time proportional to their size.

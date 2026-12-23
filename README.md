@@ -194,6 +194,8 @@ cannot compile, and still ignore keywords not listed here, such as `format`. A
 schema with `properties` or `additionalProperties` but no `type` accepts only
 objects, and `integer` rejects `1.0`. `describe` and `fields` cover properties
 and items, not fields declared inside `allOf` and the other combining keywords.
+`fields` and `defaults` return an entry for every path, so their results grow
+quickly when many definitions refer to each other.
 A pattern match that takes longer than one second counts as a mismatch. Ruby 3.1
 has no such time limit, so do not import untrusted schemas there.
 

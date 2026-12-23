@@ -13,26 +13,27 @@ module Kochab
 
       def initialize(root, strict:)
         @root, @strict = root, strict
-        @active = {}
+        @located = {}
         @applied = {}
       end
 
       def compile_root
         raise ArgumentError, "JSON Schema root must be an object" unless infer_type(resolve(@root).first) == :object
 
-        root = compile(@root, [])
+        root = compile(@root, root: true)
         reject_cycles
         root
       end
 
       private
 
-      # A schema at a property, item, or map position has a path and metadata of
-      # its own. A schema applied to the same value as its parent (allOf, not, and
-      # so on) only validates, so it is compiled once and shared.
-      def compile(schema, path, applied: false)
+      # Each schema is compiled once and shared by every place that refers to it.
+      # Definitions that refer to each other have a factorial number of paths, so
+      # a field has no path until Schema finds it. A schema applied to the same
+      # value as its parent (allOf, not, and so on) only validates.
+      def compile(schema, applied: false, root: false)
         target, annotations, assertions = resolve(schema)
-        memo = applied ? @applied : @active
+        memo = applied ? @applied : @located
         ids = [schema.object_id]
         ids << target.object_id if annotations.empty? && assertions.empty?
         ids.each { |id| return memo[id] if memo.key?(id) }
@@ -40,22 +41,21 @@ module Kochab
         source = @strict ? target.merge(annotations) : target.slice(*BASIC)
         validate_keywords(source)
         type = applied ? Schema.normalize_type(source["type"] || :any) : infer_type(source)
-        field = applied || !path.empty? ? public_field(source, path, type) : nil
+        field = root ? nil : public_field(source, type)
         rule = Schema.rule(field, type)
         rule.default_set = source.key?("default")
         rule.default = Schema.frozen_copy(source["default"])
         # A reference back to the root gets a field of its own, which the root lacks.
-        ids.each { |id| memo[id] = rule } if applied || !path.empty?
+        ids.each { |id| memo[id] = rule } unless root
 
-        nested = ->(child, part) { compile(child, path + [part], applied: applied) }
-        rule.children = source.fetch("properties", {}).to_h { |name, child| [name, nested.call(child, name)] }.freeze
-        rule.patterns = source.fetch("patternProperties", {}).map { |name, child| [regexp(name), nested.call(child, "*")] }.freeze
+        nested = ->(child) { compile(child, applied: applied) }
+        rule.children = source.fetch("properties", {}).to_h { |name, child| [name, nested.call(child)] }.freeze
+        rule.patterns = source.fetch("patternProperties", {}).map { |name, child| [regexp(name), nested.call(child)] }.freeze
         compile_items(rule, source, nested)
         additional = source.fetch("additionalProperties", true)
-        rule.additional = additional.is_a?(Hash) ? nested.call(additional, "*") : additional
+        rule.additional = additional.is_a?(Hash) ? nested.call(additional) : additional
         rule.required = source.fetch("required", []).dup.freeze
-        rule.constraints = constraints(source).merge(applied_rules(source, assertions, path)).freeze
-        ids.each { |id| memo.delete(id) } unless applied
+        rule.constraints = constraints(source).merge(applied_rules(source, assertions)).freeze
         rule
       end
 
@@ -63,12 +63,12 @@ module Kochab
         items = source["items"]
         # Before draft 2020-12, positional schemas were an Array in "items".
         prefix, rest = items.is_a?(Array) ? [items, source["additionalItems"]] : [source.fetch("prefixItems", []), items]
-        rule.prefix = prefix.each_with_index.map { |child, index| nested.call(child, index) }.freeze
-        rule.item = nested.call(rest, prefix.length) unless rest.nil?
+        rule.prefix = prefix.map(&nested).freeze
+        rule.item = nested.call(rest) unless rest.nil?
       end
 
-      def applied_rules(source, assertions, path)
-        apply = ->(schema) { compile(schema, path, applied: true) }
+      def applied_rules(source, assertions)
+        apply = ->(schema) { compile(schema, applied: true) }
         rules = {all_of: source.fetch("allOf", []) + assertions, any_of: source["anyOf"], one_of: source["oneOf"]}
           .transform_values { |schemas| schemas&.map(&apply)&.freeze }
         {not: "not", if: "if", then: "then", else: "else", contains: "contains", property_names: "propertyNames"}
@@ -128,9 +128,9 @@ module Kochab
         Schema.normalize_type(type || :any)
       end
 
-      def public_field(schema, path, type)
+      def public_field(schema, type)
         items = schema["items"].is_a?(Hash) ? Schema.normalize_type(schema["items"]["type"] || :any) : nil
-        Field.new(path: Schema.frozen_copy(path), type: type, default: schema.key?("default") ? Schema.frozen_copy(schema["default"]) : nil,
+        Field.new(type: type, default: schema.key?("default") ? Schema.frozen_copy(schema["default"]) : nil,
           description: schema["description"] && Schema.frozen_copy(schema["description"]),
           enum: schema["enum"] && Schema.frozen_copy(schema["enum"]),
           minimum: schema["minimum"], maximum: schema["maximum"], items: items,

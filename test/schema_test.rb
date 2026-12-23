@@ -246,6 +246,35 @@ class SchemaTest < Minitest::Test
     assert_equal :object, rooted.describe(["child"]).type
   end
 
+  def test_json_schema_definitions_that_all_refer_to_each_other_compile
+    names = Array.new(30) { |index| "d#{index}" }
+    references = names.to_h { |name| [name, {"$ref" => "#/$defs/#{name}"}] }
+    definitions = names.to_h do |name|
+      [name, {"type" => "object", "description" => name, "properties" => references.merge("size" => {"type" => "integer"})}]
+    end
+    source = {"type" => "object", "$defs" => definitions, "properties" => {"top" => {"$ref" => "#/$defs/d0"}}}
+
+    [false, true].each do |strict|
+      schema = Kochab::Schema.from_json_schema(source, strict: strict)
+      assert_empty schema.defaults
+      assert_equal [%w[top d1 d2 size]], schema.validate(Kochab.parse('{"top":{"d1":{"d2":{"size":"x"}}}}')).map(&:path)
+      assert_equal [%w[top d2 d1], "d1"], schema.describe(%w[top d2 d1]).to_a.values_at(0, 3)
+      assert_equal [%w[top d2], "d2"], schema.describe(%w[top d2 d1 d2]).to_a.values_at(0, 3)
+    end
+  end
+
+  def test_json_schema_fields_cover_every_path_through_shared_definitions
+    pair = {"type" => "object", "properties" => {"left" => {"$ref" => "#/$defs/leaf"}, "right" => {"$ref" => "#/$defs/leaf"}}}
+    schema = Kochab::Schema.from_json_schema({"type" => "object",
+      "$defs" => {"leaf" => {"type" => "integer", "default" => 1}, "pair" => pair},
+      "properties" => {"a" => {"$ref" => "#/$defs/pair"}, "b" => {"type" => "array", "items" => {"$ref" => "#/$defs/pair"}}}}).freeze
+
+    assert_equal [["a"], %w[a left], %w[a right], ["b"], ["b", 0], ["b", 0, "left"], ["b", 0, "right"]], schema.fields.map(&:path)
+    assert_equal({"a" => {"left" => 1, "right" => 1}}, schema.defaults)
+    assert_equal ["b", 0, "right"], schema.describe(["b", 7, "right"]).path
+    assert schema.fields.all? { |field| field.frozen? && field.path.frozen? }
+  end
+
   def test_json_schema_references_and_constraints_are_checked_at_compile_time
     target = {"type" => "object", "properties" => {"count" => {"type" => "integer", "default" => 1}}}
     schema = Kochab::Schema.from_json_schema({"$ref" => "#/$defs/root", "$defs" => {"root" => target}})
