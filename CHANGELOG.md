@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-24
 
 - Fix recursive JSON Schemas: a definition referenced under several property
   names is validated under each of them, and `"$ref": "#"` no longer raises.

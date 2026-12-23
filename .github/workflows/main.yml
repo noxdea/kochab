@@ -28,7 +28,7 @@ jobs:
           bundler-cache: true
       - run: bundle exec rake test isolation
       - run: gem build --strict kochab.gemspec
-      - run: gem install ./kochab-0.2.0.gem --local --no-document # zizmor: ignore[adhoc-packages]
+      - run: gem install ./kochab-0.2.1.gem --local --no-document # zizmor: ignore[adhoc-packages]
       - run: ruby examples/settings.rb
 
   performance:
