@@ -138,6 +138,22 @@ class SchemaTest < Minitest::Test
     assert schema.describe(["x"]).description.frozen?
   end
 
+  def test_recursive_json_schema_references_validate_every_name_they_are_used_under
+    tree = {"type" => "object", "properties" => {"size" => {"type" => "integer"},
+      "left" => {"$ref" => "#/$defs/tree"}, "right" => {"$ref" => "#/$defs/tree"}}}
+    schema = Kochab::Schema.from_json_schema({"type" => "object", "$defs" => {"tree" => tree},
+      "properties" => {"top" => {"$ref" => "#/$defs/tree"}}})
+    document = Kochab.parse('{"top":{"left":{"size":"x"},"right":{"right":{"size":"y"}}}}')
+    assert_equal [%w[top left size], %w[top right right size]], schema.validate(document).map(&:path)
+
+    rooted = Kochab::Schema.from_json_schema({"type" => "object",
+      "properties" => {"child" => {"$ref" => "#"}, "size" => {"type" => "integer"}}})
+    document = Kochab.parse('{"size":1,"child":{"child":{"size":"x"}}}')
+    assert_equal [%w[child child size]], rooted.validate(document).map(&:path)
+    assert_equal({"size" => 1}, rooted.merge(document))
+    assert_equal :object, rooted.describe(["child"]).type
+  end
+
   def test_json_schema_references_and_constraints_are_checked_at_compile_time
     target = {"type" => "object", "properties" => {"count" => {"type" => "integer", "default" => 1}}}
     schema = Kochab::Schema.from_json_schema({"$ref" => "#/$defs/root", "$defs" => {"root" => target}})

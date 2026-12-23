@@ -43,7 +43,7 @@ module Kochab
         else
           Schema.rule_for_type(value, path)
         end
-        public_items = item.field || item.children.map(&:field).freeze
+        public_items = item.field || item.children.values.map(&:field).freeze
         add(name, :map, items: public_items, item: item, **options)
       end
 

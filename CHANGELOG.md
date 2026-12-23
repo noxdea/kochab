@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix recursive JSON Schemas: a definition referenced under several property
+  names is validated under each of them, and `"$ref": "#"` no longer raises.
+
 ## 0.2.0 — 2026-09-15
 
 - Add schema DSL, defaults, source-aware validation, and field metadata.

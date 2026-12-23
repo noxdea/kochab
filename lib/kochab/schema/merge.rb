@@ -26,7 +26,7 @@ module Kochab
       result = copy(previous)
       changed = layer.empty?
       layer.each do |name, value|
-        child = rule.children.find { |candidate| candidate.field.path.last == name }
+        child = rule.children[name]
         child ||= rule.additional if rule.additional.is_a?(Rule)
         if child
           merged, valid = merge_value(result.fetch(name, UNSET), value, child)

@@ -59,7 +59,7 @@ module Kochab
         add_diagnostic(diagnostics, document, path + [name], "Required value is missing", path) unless value.key?(name)
       end if check_required
       value.each do |name, entry|
-        child = rule.children.find { |candidate| candidate.field.path.last == name }
+        child = rule.children[name]
         child ||= rule.additional if rule.additional.is_a?(Rule)
         add_diagnostic(diagnostics, document, path + [name], "Unknown field") if !child && !rule.additional
         validate_rule(child, entry, path + [name], document, diagnostics, check_required: check_required) if child

@@ -52,11 +52,12 @@ module Kochab
 
         type = infer_type(schema)
         field = path.empty? ? nil : public_field(schema, path, type)
-        rule = Rule.new(field: field, children: [], item: nil, additional: true, required: [], constraints: {},
+        rule = Rule.new(field: field, children: {}, item: nil, additional: true, required: [], constraints: {},
           default_set: schema.key?("default"),
           default: schema.key?("default") ? Schema.frozen_copy(schema["default"]) : nil)
-        @active[schema.object_id] = rule
-        rule.children = properties.map { |name, child| compile(child, path + [name]) }.freeze
+        # A reference back to the root gets a field of its own, which the root lacks.
+        @active[schema.object_id] = rule unless path.empty?
+        rule.children = properties.to_h { |name, child| [name, compile(child, path + [name])] }.freeze
         rule.item = compile(schema["items"], path + [0]) if schema["items"].is_a?(Hash)
         rule.additional = additional(schema, path)
         rule.required = required.dup.freeze

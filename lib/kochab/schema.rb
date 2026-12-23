@@ -46,7 +46,7 @@ module Kochab
 
     class << self
       def rule(field, type, children: [], item: nil, additional: true, required: [], constraints: {}, default_set: false)
-        Rule.new(field: field, children: children.freeze, item: item, additional: additional,
+        Rule.new(field: field, children: children.to_h { |child| [child.field.path.last, child] }.freeze, item: item, additional: additional,
           required: required.freeze, constraints: constraints.freeze, default_set: default_set,
           default: default_set ? field&.default : nil)
       end
@@ -127,7 +127,7 @@ module Kochab
 
       seen[rule.object_id] = true
       own = rule.field ? [rule.field] : []
-      own + rule.children.flat_map { |child| collect_fields(child, seen) } +
+      own + rule.children.values.flat_map { |child| collect_fields(child, seen) } +
         (rule.item.is_a?(Rule) ? collect_fields(rule.item, seen) : []) +
         (rule.additional.is_a?(Rule) ? collect_fields(rule.additional, seen) : [])
     end
@@ -139,9 +139,9 @@ module Kochab
       return if ancestors[rule.object_id]
 
       ancestors[rule.object_id] = true
-      values = rule.children.each_with_object({}) do |child, result|
+      values = rule.children.each_with_object({}) do |(name, child), result|
         value = default_for(child, ancestors)
-        result[child.field.path.last] = value unless value.nil? && !child.default_set
+        result[name] = value unless value.nil? && !child.default_set
       end
       ancestors.delete(rule.object_id)
       values.empty? ? nil : values
@@ -155,7 +155,7 @@ module Kochab
         type = rule.field&.type || :object
         case type
         when :object
-          rule.children.find { |child| child.field.path.last == part } || (rule.additional if rule.additional.is_a?(Rule))
+          rule.children[part] || (rule.additional if rule.additional.is_a?(Rule))
         when :map
           return nil unless part.is_a?(String)
           rule.item
