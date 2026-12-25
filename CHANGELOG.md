@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Enforce `dependentSchemas` and the older `dependencies` in strict JSON Schemas.
+- Follow JSON Schema references to a name, given by `$anchor` or by an `$id` such as `#name`.
+
 ## 0.2.1 — 2026-12-24
 
 - Fix recursive JSON Schemas: a definition referenced under several property
