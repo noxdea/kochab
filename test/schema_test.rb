@@ -133,6 +133,9 @@ class SchemaTest < Minitest::Test
       {"items" => [{"type" => "string"}], "additionalItems" => {"type" => "integer"}} => [['["a",1]'], ['["a","b"]']],
       {"propertyNames" => {"maxLength" => 1}} => [['{"a":1}'], ['{"ab":1}']],
       {"dependentRequired" => {"a" => ["b"]}} => [['{"b":1}', '{"a":1,"b":1}'], ['{"a":1}']],
+      {"dependentSchemas" => {"a" => {"properties" => {"b" => {"type" => "integer"}}}}} => [['{"b":"x"}', '{"a":1,"b":1}', "1"], ['{"a":1,"b":"x"}']],
+      {"dependencies" => {"a" => ["b"], "b" => {"maxProperties" => 2}, "c" => false}} =>
+        [['{"b":1}', '{"a":1,"b":1}', '"a"'], ['{"a":1}', '{"a":1,"b":1,"d":1}', '{"c":1}']],
       {"allOf" => [{"minimum" => 1}, {"maximum" => 3}]} => [["2"], ["0", "4"]],
       {"anyOf" => [{"type" => "string"}, {"minimum" => 3}]} => [['"a"', "3"], ["2"]],
       {"oneOf" => [{"type" => "integer"}, {"minimum" => 3}]} => [["2", "3.5"], ["3", "2.5"]],
@@ -180,6 +183,17 @@ class SchemaTest < Minitest::Test
     assert_equal "own", schema.describe(["n"]).description
     assert_equal [["n"]], schema.validate(Kochab.parse('{"n":4}')).map(&:path)
     assert_equal [["n"]], schema.validate(Kochab.parse('{"n":"x"}')).map(&:path)
+  end
+
+  def test_json_schema_references_by_name
+    source = {"type" => "object", "$defs" => {"new" => {"$anchor" => "size", "type" => "integer"}, "old" => {"$id" => "#mode", "enum" => %w[a b]}},
+      "properties" => {"n" => {"$ref" => "#size"}, "m" => {"$ref" => "#mode"}}}
+    [true, false].each do |strict|
+      schema = Kochab::Schema.from_json_schema(source, strict: strict)
+      assert_empty schema.validate(Kochab.parse('{"n":4,"m":"a"}'))
+      assert_equal [["n"], ["m"]], schema.validate(Kochab.parse('{"n":"4","m":"c"}')).map(&:path)
+    end
+    assert_raises(ArgumentError) { Kochab::Schema.from_json_schema(source.merge("properties" => {"n" => {"$ref" => "#none"}})) }
   end
 
   def test_json_schema_keywords_beyond_the_basic_subset_need_strict

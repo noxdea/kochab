@@ -176,7 +176,8 @@ ignores every other keyword. Pass `strict: true` to enforce more of them:
 
 - `const`, `multipleOf`, `pattern`, `uniqueItems`, and `contains`
 - `prefixItems`, or an `items` array with `additionalItems`
-- `patternProperties`, `propertyNames`, and `dependentRequired`
+- `patternProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`,
+  and the older `dependencies`
 - `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, and boolean schemas
 - keywords beside `$ref`, and `required` or `items` without a `type`
 

@@ -40,6 +40,7 @@ module Kochab
 
         source = @strict ? target.merge(annotations) : target.slice(*BASIC)
         validate_keywords(source)
+        source = split_dependencies(source) if source.key?("dependencies")
         type = applied ? Schema.normalize_type(source["type"] || :any) : infer_type(source)
         field = root ? nil : public_field(source, type)
         rule = Schema.rule(field, type)
@@ -67,9 +68,17 @@ module Kochab
         rule.item = nested.call(rest) unless rest.nil?
       end
 
+      # Before draft 2019-09, "dependencies" held both names and schemas.
+      def split_dependencies(source)
+        names, schemas = source["dependencies"].partition { |_, dependents| dependents.is_a?(Array) }.map(&:to_h)
+        source.merge("dependentRequired" => names.merge(source.fetch("dependentRequired", {})) { |_, *lists| lists.inject(:|) },
+          "dependentSchemas" => schemas.merge(source.fetch("dependentSchemas", {})) { |_, *both| {"allOf" => both} })
+      end
+
       def applied_rules(source, assertions)
+        dependent = source.fetch("dependentSchemas", {}).map { |name, schema| {"if" => {"type" => "object", "required" => [name]}, "then" => schema} }
         apply = ->(schema) { compile(schema, applied: true) }
-        rules = {all_of: source.fetch("allOf", []) + assertions, any_of: source["anyOf"], one_of: source["oneOf"]}
+        rules = {all_of: source.fetch("allOf", []) + assertions + dependent, any_of: source["anyOf"], one_of: source["oneOf"]}
           .transform_values { |schemas| schemas&.map(&apply)&.freeze }
         {not: "not", if: "if", then: "then", else: "else", contains: "contains", property_names: "propertyNames"}
           .each { |name, keyword| rules[name] = apply.call(source[keyword]) if source.key?(keyword) }
@@ -176,12 +185,13 @@ module Kochab
       end
 
       def validate_structure(schema)
-        %w[properties patternProperties dependentRequired].each do |name|
+        %w[properties patternProperties dependentRequired dependentSchemas dependencies].each do |name|
           value = schema.fetch(name, {})
           raise TypeError, "JSON Schema #{name} must be a Hash" unless value.is_a?(Hash)
           raise TypeError, "JSON Schema property names must be Strings" unless value.keys.all? { |key| key.is_a?(String) }
         end
-        [schema.fetch("required", []), *schema.fetch("dependentRequired", {}).values].each do |names|
+        [schema.fetch("required", []), *schema.fetch("dependentRequired", {}).values,
+          *schema.fetch("dependencies", {}).values.grep(Array)].each do |names|
           raise TypeError, "JSON Schema required must be an Array" unless names.is_a?(Array)
           raise TypeError, "JSON Schema property names must be Strings" unless names.all? { |name| name.is_a?(String) }
         end
@@ -208,12 +218,28 @@ module Kochab
         raise ArgumentError, "Unsupported JSON Schema pattern #{source.inspect}: #{error.message}"
       end
 
+      # Named schemas: "$anchor", or an "$id" such as "#name" before draft 2019-09.
+      def anchors
+        @anchors ||= {}.tap do |found|
+          queue = [@root]
+          while (value = queue.pop)
+            if value.is_a?(Hash)
+              name = value["$anchor"] || value["$id"].then { |id| id.delete_prefix("#") if id.is_a?(String) && id.start_with?("#") }
+              found[name] ||= value if name.is_a?(String)
+              queue.concat(value.values)
+            elsif value.is_a?(Array)
+              queue.concat(value)
+            end
+          end
+        end
+      end
+
       def reference(pointer)
         raise ArgumentError, "Only local JSON Schema references are supported" unless pointer.is_a?(String) && pointer.start_with?("#")
 
         decoded = pointer.delete_prefix("#").gsub(/(?:%\h\h)+/) { |bytes| [bytes.delete("%")].pack("H*").force_encoding(Encoding::UTF_8) }
         first, *tokens = decoded.split("/", -1)
-        raise KeyError, "not a JSON Pointer" unless first.to_s.empty?
+        return anchors.fetch(decoded) unless first.to_s.empty?
 
         tokens.reduce(@root) do |value, token|
           case value
