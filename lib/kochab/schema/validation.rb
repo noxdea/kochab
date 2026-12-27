@@ -12,10 +12,12 @@ module Kochab
 
     private
 
+    # Returns the entries that "contains" matched and the applied schemas that accepted the
+    # value, each with its own result, from which validate_unevaluated tells what is left.
     def validate_rule(rule, value, path, document, diagnostics, check_required: true)
-      type = rule.field&.type || :object
-      unless type_match?(type, value)
-        return add_diagnostic(diagnostics, document, path, "Expected #{Array(type).join(" or ")}")
+      unless type_match?(rule.type, value)
+        add_diagnostic(diagnostics, document, path, "Expected #{Array(rule.type).join(" or ")}")
+        return
       end
 
       constraints = rule.constraints
@@ -25,13 +27,15 @@ module Kochab
       add_diagnostic(diagnostics, document, path, "Must be greater than #{constraints[:exclusive_minimum]}") if constraints[:exclusive_minimum] && value.is_a?(Numeric) && value <= constraints[:exclusive_minimum]
       add_diagnostic(diagnostics, document, path, "Must be less than #{constraints[:exclusive_maximum]}") if constraints[:exclusive_maximum] && value.is_a?(Numeric) && value >= constraints[:exclusive_maximum]
       add_size_diagnostics(diagnostics, document, path, value, constraints)
-      validate_content(constraints, value, path, document, diagnostics)
-      validate_applied(constraints, value, path, document, diagnostics) if check_required
+      matches = validate_content(constraints, value, path, document, diagnostics)
+      accepted = validate_applied(constraints, value, path, document, diagnostics) if check_required
       validate_container(rule, value, path, document, diagnostics, check_required: check_required)
+      validate_unevaluated(rule, value, path, document, diagnostics, matches, accepted) if check_required
+      [matches, accepted] if matches || accepted
     end
 
     def validate_container(rule, value, path, document, diagnostics, check_required: true)
-      type = matching_type(rule.field&.type || :object, value)
+      type = matching_type(rule.type, value)
       type = Schema.type_of(value) if type == :any && rule.constraints[:strict]
       if type == :array
         value.each_with_index do |entry, index|
@@ -77,24 +81,27 @@ module Kochab
       case value
       when String
         pattern = constraints[:pattern]
-        report.call("Must match #{pattern.source.inspect}") if pattern && !Schema.match?(pattern, value)
+        report.call("Must match #{constraints[:pattern_source].inspect}") if pattern && !Schema.match?(pattern, value)
       when Numeric
         multiple = constraints[:multiple_of]
         report.call("Must be a multiple of #{multiple}") if multiple && !multiple_of?(value, multiple)
       when Array
         report.call("Must not contain duplicate entries") if constraints[:unique_items] && value.uniq { |entry| canonical(entry) }.length < value.length
-        validate_contains(constraints, value, report) if constraints[:contains]
+        return validate_contains(constraints, value, report) if constraints[:contains]
       when Hash
         validate_names(constraints, value, path, document, diagnostics)
       end
+      nil
     end
 
     def validate_contains(constraints, value, report)
-      count = value.count { |entry| valid_value?(constraints[:contains], entry) }
+      matches = value.each_index.select { |index| valid_value?(constraints[:contains], value[index]) }
+      count = matches.length
       minimum = constraints[:min_contains] || 1
       maximum = constraints[:max_contains]
       report.call("Must contain at least #{minimum} matching entries") if count < minimum
       report.call("Must contain at most #{maximum} matching entries") if maximum && count > maximum
+      matches
     end
 
     def validate_names(constraints, value, path, document, diagnostics)
@@ -120,8 +127,14 @@ module Kochab
 
     # Schemas that apply to the value itself: allOf, anyOf, oneOf, not, and if.
     def validate_applied(constraints, value, path, document, diagnostics)
+      return if constraints.empty?
+
+      accepted = []
       problems = lambda do |rule|
-        [].tap { |found| validate_rule(rule, value, path, document, found) }
+        found = []
+        result = validate_rule(rule, value, path, document, found)
+        accepted << [rule, *result] if found.empty?
+        found
       end
       constraints[:all_of]&.each { |rule| diagnostics.concat(problems.call(rule)) }
       if constraints[:any_of]
@@ -136,13 +149,37 @@ module Kochab
         else add_diagnostic(diagnostics, document, path, "Must match only one of the allowed schemas")
         end
       end
-      if constraints[:not] && problems.call(constraints[:not]).empty?
-        add_diagnostic(diagnostics, document, path, "Value is not allowed")
+      add_diagnostic(diagnostics, document, path, "Value is not allowed") if constraints[:not] && valid_value?(constraints[:not], value)
+      if constraints[:if]
+        branch = constraints[problems.call(constraints[:if]).empty? ? :then : :else]
+        diagnostics.concat(problems.call(branch)) if branch
       end
-      return unless constraints[:if]
+      accepted unless accepted.empty?
+    end
 
-      branch = constraints[problems.call(constraints[:if]).empty? ? :then : :else]
-      diagnostics.concat(problems.call(branch)) if branch
+    # Entries that neither the schema nor those applied to the same value look at.
+    def validate_unevaluated(rule, value, path, document, diagnostics, matches, accepted)
+      keyword = value.is_a?(Hash) ? :unevaluated_properties : :unevaluated_items
+      return unless rule.constraints.key?(keyword) && (value.is_a?(Hash) || value.is_a?(Array))
+
+      rest = rule.constraints[keyword]
+      parts = value.is_a?(Hash) ? value.keys : value.each_index.to_a
+      (parts - evaluated(rule, value, parts, keyword, matches, accepted)).each do |part|
+        next validate_rule(rest, value[part], path + [part], document, diagnostics) if rest
+
+        add_diagnostic(diagnostics, document, path + [part], value.is_a?(Hash) ? "Unknown field" : "Unexpected entry")
+      end
+    end
+
+    def evaluated(rule, value, parts, keyword, matches = nil, accepted = nil)
+      own = if value.is_a?(Hash)
+        rule.constraints[:covers_properties] ? parts : parts.reject { |name| rule.members(name).empty? }
+      else
+        rule.item ? parts : parts.first(rule.prefix.length) | matches.to_a
+      end
+      accepted.to_a.reduce(own) do |all, (applied, *result)|
+        applied.constraints.key?(keyword) ? parts : all | evaluated(applied, value, parts, keyword, *result)
+      end
     end
 
     # When a single alternative accepts the value itself and only rejects

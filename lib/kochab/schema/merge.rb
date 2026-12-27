@@ -41,8 +41,8 @@ module Kochab
     end
 
     def merge_value(previous, value, rule)
-      return [previous, false] unless type_match?(rule.field&.type || :object, value)
-      type = matching_type(rule.field&.type || :object, value)
+      return [previous, false] unless type_match?(rule.type, value)
+      type = matching_type(rule.type, value)
       if type == :object
         base = previous.is_a?(Hash) ? previous : {}
         candidate, changed = merge_members(base, value, rule)

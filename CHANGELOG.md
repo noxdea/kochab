@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Resolve JSON Schema references by URI: to an `$id` in the same schema, and to
+  the schemas passed in `schemas:`. Every reference with a URI raised.
+- Enforce `unevaluatedProperties` and `unevaluatedItems` in strict JSON Schemas,
+  and follow `$dynamicRef` and `$recursiveRef`. They were ignored.
+- Accept strict JSON Schemas whose root also accepts other values than an object,
+  as those of Prettier and OpenAPI 3.1 do.
+- Accept `"exclusiveMinimum": true`, `"id"`, and sizes such as `2.0`, which older
+  JSON Schemas use.
+- Match `.`, `\s`, and `\S` in JSON Schema patterns as ECMA-262 defines them, and
+  show the pattern as it was written in diagnostics.
+- Do not take an `$anchor` inside `enum`, `const`, `default`, or `examples` for a name.
 - Enforce `dependentSchemas` and the older `dependencies` in strict JSON Schemas.
 - Follow JSON Schema references to a name, given by `$anchor` or by an `$id` such as `#name`.
 

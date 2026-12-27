@@ -5,7 +5,7 @@ module Kochab
   class Schema
     UNSET = Object.new.freeze
     TYPES = %i[any array boolean integer map null number object string].freeze
-    Rule = Struct.new(:field, :children, :patterns, :prefix, :item, :additional, :required, :constraints,
+    Rule = Struct.new(:field, :type, :children, :patterns, :prefix, :item, :additional, :required, :constraints,
       :default_set, :default, keyword_init: true) do
       # Rules for an object member, most specific first. Empty when undeclared.
       def members(name)
@@ -27,10 +27,10 @@ module Kochab
     end
 
     # Without strict, keywords added after 0.2.0 are ignored as they were then.
-    def self.from_json_schema(hash, strict: false)
+    def self.from_json_schema(hash, strict: false, schemas: {})
       raise TypeError, "JSON Schema must be a Hash" unless hash.is_a?(Hash)
 
-      compiler = JsonCompiler.new(hash, strict: strict)
+      compiler = JsonCompiler.new(hash, strict: strict, schemas: schemas)
       root = compiler.compile_root
       new(root)
     end
@@ -58,7 +58,7 @@ module Kochab
 
     class << self
       def rule(field, type, children: [], item: nil, additional: true, required: [], constraints: {}, default_set: false)
-        Rule.new(field: field, children: children.to_h { |child| [child.field.path.last, child] }.freeze, patterns: [].freeze, prefix: [].freeze, item: item, additional: additional,
+        Rule.new(field: field, type: type, children: children.to_h { |child| [child.field.path.last, child] }.freeze, patterns: [].freeze, prefix: [].freeze, item: item, additional: additional,
           required: required.freeze, constraints: constraints.freeze, default_set: default_set,
           default: default_set ? field&.default : nil)
       end
@@ -177,7 +177,7 @@ module Kochab
     # Avoids walking every path through definitions that refer to each other.
     def default_below?(rule, seen)
       return true if rule.default_set
-      return false if seen[rule.object_id] || ![:object, :map].include?(rule.field&.type || :object)
+      return false if seen[rule.object_id] || ![:object, :map].include?(rule.type)
 
       seen[rule.object_id] = true
       rule.children.each_value.any? { |child| default_below?(child, seen) }
@@ -199,7 +199,7 @@ module Kochab
     end
 
     def child_rule(rule, part)
-      case rule.field&.type || :object
+      case rule.type
       when :object
         [rule.members(part).first, rule.children.key?(part) ? part : "*"] if part.is_a?(String)
       when :map

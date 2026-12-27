@@ -179,6 +179,8 @@ ignores every other keyword. Pass `strict: true` to enforce more of them:
 - `patternProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`,
   and the older `dependencies`
 - `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, and boolean schemas
+- `unevaluatedProperties` and `unevaluatedItems`
+- a root that also accepts other values than an object
 - keywords beside `$ref`, and `required` or `items` without a `type`
 
 ```ruby
@@ -190,7 +192,23 @@ schema.validate(Kochab.parse('{"theme": "Solarized!"}')).map(&:message)
 # => ["Must match one of the allowed schemas"]
 ```
 
-Strict imports raise `ArgumentError` for an external reference or a pattern Ruby
+References may name a schema by its `$id` or `$anchor`. Kochab never opens a
+network connection, so pass schemas from other documents in `schemas:`, as a Hash
+or as anything that `[]` returns a parsed schema or `nil` for:
+
+```ruby
+schemas = {"https://example.com/sizes.json" => {"$defs" => {"size" => {"type" => "integer"}}}}
+Kochab::Schema.from_json_schema(
+  {"type" => "object", "properties" => {"width" => {"$ref" => "https://example.com/sizes.json#/$defs/size"}}},
+  schemas: schemas
+)
+```
+
+A reference to a schema that is not there raises `ArgumentError`. `$dynamicRef`
+and `$recursiveRef` work in strict imports, but always lead to the schema that
+they name, like `$ref`.
+
+Strict imports raise `ArgumentError` for a pattern Ruby
 cannot compile, and still ignore keywords not listed here, such as `format`. A
 schema with `properties` or `additionalProperties` but no `type` accepts only
 objects, and `integer` rejects `1.0`. `describe` and `fields` cover properties

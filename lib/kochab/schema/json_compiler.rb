@@ -8,17 +8,33 @@ module Kochab
         minimum maximum exclusiveMinimum exclusiveMaximum minItems maxItems minLength maxLength
         minProperties maxProperties].freeze
       ANNOTATIONS = %w[title description default deprecated examples readOnly writeOnly
-        $comment $schema $id $defs definitions].freeze
+        $comment $schema $id id $anchor $dynamicAnchor $recursiveAnchor $vocabulary $defs definitions].freeze
+      SIZES = %w[minItems maxItems minLength maxLength minProperties maxProperties minContains maxContains].freeze
+      REFERENCES = %w[$ref $dynamicRef $recursiveRef].freeze
+      UNEVALUATED = %w[unevaluatedProperties unevaluatedItems].freeze
+      # Keywords that hold schemas by name, and those that hold plain values.
+      NAMED = %w[properties patternProperties dependentSchemas dependencies $defs definitions].freeze
+      VALUES = %w[enum const default examples].freeze
       PATTERN_SECONDS = 1
+      # What ECMA-262 calls white space and line ends, which Ruby limits to ASCII and to "\n".
+      SPACES = '\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+      EXPRESSIONS = {"^" => "\\A", "$" => "\\z", "." => '[^\n\r\u2028\u2029]', "\\s" => "[#{SPACES}]", "\\S" => "[^#{SPACES}]"}.freeze
 
-      def initialize(root, strict:)
-        @root, @strict = root, strict
+      def initialize(root, strict:, schemas: {})
+        @root, @strict, @schemas = root, strict, schemas
         @located = {}
         @applied = {}
+        @documents = {}
+        @anchors = {}
+        @bases = {}.compare_by_identity
+        add_document("", root)
       end
 
       def compile_root
-        raise ArgumentError, "JSON Schema root must be an object" unless infer_type(resolve(@root).first) == :object
+        type = infer_type(resolve(@root).first)
+        unless type == :object || @strict && [:any, :object].intersect?(Array(type))
+          raise ArgumentError, "JSON Schema root must be an object"
+        end
 
         root = compile(@root, root: true)
         reject_cycles
@@ -39,6 +55,7 @@ module Kochab
         ids.each { |id| return memo[id] if memo.key?(id) }
 
         source = @strict ? target.merge(annotations) : target.slice(*BASIC)
+        source = normalize(source)
         validate_keywords(source)
         source = split_dependencies(source) if source.key?("dependencies")
         type = applied ? Schema.normalize_type(source["type"] || :any) : infer_type(source)
@@ -68,6 +85,15 @@ module Kochab
         rule.item = nested.call(rest) unless rest.nil?
       end
 
+      # Draft 4 made "minimum" exclusive with a boolean, and 2.0 is an integer in JSON Schema.
+      def normalize(source)
+        changes = SIZES.to_h { |name| [name, source[name]] }.select { |_, size| size.is_a?(Float) && (size % 1).zero? }.transform_values(&:to_i)
+        {"exclusiveMinimum" => "minimum", "exclusiveMaximum" => "maximum"}.each do |exclusive, bound|
+          changes.update(exclusive => source[bound], bound => nil) if source[exclusive] == true && source.key?(bound)
+        end
+        source.merge(changes).reject { |name, value| value.nil? && changes.key?(name) || [true, false].include?(value) && name.start_with?("exclusiveM") }
+      end
+
       # Before draft 2019-09, "dependencies" held both names and schemas.
       def split_dependencies(source)
         names, schemas = source["dependencies"].partition { |_, dependents| dependents.is_a?(Array) }.map(&:to_h)
@@ -82,6 +108,8 @@ module Kochab
           .transform_values { |schemas| schemas&.map(&apply)&.freeze }
         {not: "not", if: "if", then: "then", else: "else", contains: "contains", property_names: "propertyNames"}
           .each { |name, keyword| rules[name] = apply.call(source[keyword]) if source.key?(keyword) }
+        {unevaluated_properties: "unevaluatedProperties", unevaluated_items: "unevaluatedItems"}
+          .each { |name, keyword| rules[name] = source[keyword] && apply.call(source[keyword]) if source.key?(keyword) }
         rules
       end
 
@@ -89,20 +117,29 @@ module Kochab
       # assertions beside it apply in addition to the target.
       def resolve(schema)
         annotations, assertions, seen = {}, [], {}
-        while (schema = hash_schema(schema)).key?("$ref")
+        while (keyword = reference_keyword(schema = hash_schema(schema)))
           raise ArgumentError, "Circular JSON Schema reference" if seen[schema.object_id]
 
           seen[schema.object_id] = true
-          target = reference(schema["$ref"])
+          target = reference(schema[keyword], @bases.fetch(schema, ""))
           next schema = target unless @strict
 
+          beside = schema.except(keyword, *ANNOTATIONS)
+          if !beside.empty? && UNEVALUATED.any? { |name| schema.key?(name) || target.is_a?(Hash) && target.key?(name) }
+            # What is left over differs between the two, so both apply to the value side by side.
+            assertions << derived(schema.slice(keyword), schema)
+            return [schema.except(keyword), annotations, assertions]
+          end
+
           annotations = schema.slice(*ANNOTATIONS).merge(annotations)
-          beside = schema.except("$ref", *ANNOTATIONS)
-          assertions << beside unless beside.empty?
+          assertions << derived(beside, schema) unless beside.empty?
           schema = target
         end
         [schema, annotations, assertions]
       end
+
+      def reference_keyword(schema) = (@strict ? REFERENCES : REFERENCES.first(1)).find { |name| schema.key?(name) }
+      def derived(part, schema) = part.tap { @bases[part] = @bases.fetch(schema, "") }
 
       def hash_schema(schema)
         case schema
@@ -151,7 +188,8 @@ module Kochab
         {strict: @strict, enum: schema["enum"] && Schema.frozen_copy(schema["enum"]), const: schema.key?("const") ? [Schema.frozen_copy(schema["const"])] : nil,
          minimum: schema["minimum"], maximum: schema["maximum"],
          exclusive_minimum: schema["exclusiveMinimum"], exclusive_maximum: schema["exclusiveMaximum"],
-         multiple_of: schema["multipleOf"], pattern: schema["pattern"] && regexp(schema["pattern"]),
+         multiple_of: schema["multipleOf"], pattern: schema["pattern"] && regexp(schema["pattern"]), pattern_source: schema["pattern"],
+         covers_properties: schema.key?("additionalProperties"),
          min_items: schema["minItems"], max_items: schema["maxItems"], unique_items: schema["uniqueItems"],
          min_contains: schema["minContains"], max_contains: schema["maxContains"],
          min_length: schema["minLength"], max_length: schema["maxLength"],
@@ -177,7 +215,7 @@ module Kochab
           end
         end
         raise ArgumentError, "JSON Schema multipleOf must be positive" unless schema.fetch("multipleOf", 1).positive?
-        %w[minItems maxItems minLength maxLength minProperties maxProperties minContains maxContains].each do |name|
+        SIZES.each do |name|
           next unless schema.key?(name)
 
           raise TypeError, "JSON Schema #{name} must be a nonnegative Integer" unless schema[name].is_a?(Integer) && schema[name] >= 0
@@ -212,44 +250,79 @@ module Kochab
       # JSON Schema patterns are unanchored ECMA-262 expressions, where ^ and $
       # match at the ends of the string rather than at line breaks.
       def regexp(source)
-        translated = source.gsub(/\\.|\[(?:\\.|[^\]\\])*\]|[\^$]/m) { |part| {"^" => "\\A", "$" => "\\z"}.fetch(part, part) }
+        translated = source.gsub(/\\.|\[(?:\\.|[^\]\\])*\]|[\^$.]/m) do |part|
+          part.start_with?("[") ? part.gsub(/\\./m) { |escape| EXPRESSIONS.fetch(escape, escape) } : EXPRESSIONS.fetch(part, part)
+        end
         Regexp.respond_to?(:timeout) ? Regexp.new(translated, timeout: PATTERN_SECONDS) : Regexp.new(translated)
       rescue RegexpError => error
         raise ArgumentError, "Unsupported JSON Schema pattern #{source.inspect}: #{error.message}"
       end
 
-      # Named schemas: "$anchor", or an "$id" such as "#name" before draft 2019-09.
-      def anchors
-        @anchors ||= {}.tap do |found|
-          queue = [@root]
-          while (value = queue.pop)
-            if value.is_a?(Hash)
-              name = value["$anchor"] || value["$id"].then { |id| id.delete_prefix("#") if id.is_a?(String) && id.start_with?("#") }
-              found[name] ||= value if name.is_a?(String)
-              queue.concat(value.values)
-            elsif value.is_a?(Array)
-              queue.concat(value)
-            end
+      # Records the URI and the names of every schema in a document: "$id" and "$anchor",
+      # or an "$id" such as "#name" before draft 2019-09, or "id" before draft 6.
+      def add_document(uri, root)
+        @documents[uri] = root
+        identifier = (root["$schema"] || @root["$schema"]).to_s.match?(/draft-0[34]/) ? "id" : "$id"
+        queue = [[root, uri, false]]
+        while (value, base, named = queue.pop)
+          next queue.concat(value.map { |entry| [entry, base, false] }) if value.is_a?(Array)
+          next unless value.is_a?(Hash)
+          next queue.concat(value.values.map { |entry| [entry, base, false] }) if named
+
+          location, name = value[identifier].to_s.split("#", 2)
+          unless location.to_s.empty?
+            base = join(base, location)
+            @documents[base] ||= value
           end
+          @bases[value] ||= base
+          [name, value["$anchor"], value["$dynamicAnchor"]].grep(String).each { |anchor| @anchors[[base, anchor]] ||= value }
+          value.each { |keyword, entry| queue << [entry, base, NAMED.include?(keyword)] unless VALUES.include?(keyword) }
+        end
+        root
+      end
+
+      def document(uri)
+        @documents[uri] || begin
+          schema = @schemas[uri] || @schemas["#{uri}#"]
+          raise ArgumentError, "Unknown JSON Schema #{uri.inspect}, which schemas: does not have" unless schema.is_a?(Hash)
+
+          add_document(uri, schema)
         end
       end
 
-      def reference(pointer)
-        raise ArgumentError, "Only local JSON Schema references are supported" unless pointer.is_a?(String) && pointer.start_with?("#")
+      def join(base, uri)
+        return uri if base.empty?
 
-        decoded = pointer.delete_prefix("#").gsub(/(?:%\h\h)+/) { |bytes| [bytes.delete("%")].pack("H*").force_encoding(Encoding::UTF_8) }
-        first, *tokens = decoded.split("/", -1)
-        return anchors.fetch(decoded) unless first.to_s.empty?
+        require "uri"
+        URI.join(base, uri).to_s
+      rescue URI::Error
+        uri
+      end
 
-        tokens.reduce(@root) do |value, token|
+      def reference(text, base)
+        raise ArgumentError, "JSON Schema references must be Strings" unless text.is_a?(String)
+
+        uri, _, fragment = text.partition("#")
+        fragment = fragment.gsub(/(?:%\h\h)+/) { |bytes| [bytes.delete("%")].pack("H*").force_encoding(Encoding::UTF_8) }
+        found = locate(document(uri.empty? ? base : join(base, uri)), fragment)
+        # Some generators give every schema an "$id" and still count from the root.
+        found = locate(@root, fragment) if found.nil? && uri.empty?
+        found.nil? ? raise(ArgumentError, "Unknown JSON Schema reference #{text.inspect}") : found
+      end
+
+      def locate(document, fragment)
+        first, *tokens = fragment.split("/", -1)
+        return @anchors[[@bases[document], fragment]] unless first.to_s.empty?
+
+        tokens.reduce(document) do |value, token|
           case value
           when Hash then value.fetch(token.gsub("~1", "/").gsub("~0", "~"))
           when Array then value.fetch(Integer(token, 10))
-          else raise KeyError, "no such entry"
+          else return
           end
         end
-      rescue IndexError
-        raise ArgumentError, "Unknown JSON Schema reference #{pointer.inspect}"
+      rescue IndexError, ArgumentError
+        nil
       end
     end
     private_constant :JsonCompiler

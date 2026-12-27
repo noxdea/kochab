@@ -196,6 +196,74 @@ class SchemaTest < Minitest::Test
     assert_raises(ArgumentError) { Kochab::Schema.from_json_schema(source.merge("properties" => {"n" => {"$ref" => "#none"}})) }
   end
 
+  def test_json_schema_references_by_uri
+    sizes = {"definitions" => {"size" => {"type" => "integer", "maximum" => 9}, "none" => {"$ref" => "#/definitions/size"}}}
+    source = {"$id" => "https://example.com/app/settings.json", "$defs" => {"bundled" => {"$id" => "/mode.json", "enum" => %w[a b]}},
+      "properties" => {"n" => {"$ref" => "../sizes.json#/definitions/none"}, "m" => {"$ref" => "https://example.com/mode.json"}}}
+    document = Kochab.parse('{"n":10,"m":"c"}')
+    schemas = {"https://example.com/sizes.json" => sizes}
+    [schemas, schemas.method(:[])].product([true, false]) do |lookup, strict|
+      schema = Kochab::Schema.from_json_schema(source, strict: strict, schemas: lookup)
+      assert_equal [["n"], ["m"]], schema.validate(document).map(&:path)
+    end
+    error = assert_raises(ArgumentError) { Kochab::Schema.from_json_schema(source) }
+    assert_includes error.message, "https://example.com/sizes.json"
+  end
+
+  def test_json_schema_names_inside_plain_values_are_not_schemas
+    source = {"properties" => {"n" => {"$ref" => "#size"}, "const" => {"$anchor" => "size", "type" => "integer"}},
+      "$defs" => {"a" => {"enum" => [{"$anchor" => "size", "type" => "string"}]}}}
+    schema = Kochab::Schema.from_json_schema(source, strict: true)
+    assert_equal [["n"]], schema.validate(Kochab.parse('{"n":"x"}')).map(&:path)
+  end
+
+  def test_json_schema_draft_4_bounds_and_names
+    schema = Kochab::Schema.from_json_schema({"$schema" => "http://json-schema.org/draft-04/schema#", "definitions" => {"n" => {"id" => "#n",
+      "minimum" => 1, "exclusiveMinimum" => true, "maximum" => 3, "exclusiveMaximum" => false}}, "properties" => {"n" => {"$ref" => "#n"}}})
+    results = %w[1 2 3 4].map { |value| schema.validate(Kochab.parse(%({"n":#{value}}))).empty? }
+    assert_equal [false, true, true, false], results
+  end
+
+  def test_json_schema_entries_that_nothing_looked_at
+    base = {"type" => "object", "properties" => {"a" => true}}
+    source = {"$ref" => "#/$defs/base", "$defs" => {"base" => base}, "properties" => {"b" => true, "list" => {"prefixItems" => [true],
+      "contains" => {"type" => "string"}, "minContains" => 0, "unevaluatedItems" => false}},
+      "anyOf" => [{"properties" => {"c" => {"type" => "integer"}}}, {"properties" => {"d" => {"type" => "integer"}}}], "unevaluatedProperties" => false}
+    schema = Kochab::Schema.from_json_schema(source, strict: true)
+    paths = ->(text) { schema.validate(Kochab.parse(text)).map(&:path) }
+
+    assert_empty paths.call('{"a":1,"b":1,"c":1,"d":1}')
+    assert_equal [["c"], ["x"]], paths.call('{"a":1,"c":"no","d":1,"x":1}')
+    assert_equal [["list", 2]], paths.call('{"list":[1,"a",2]}')
+
+    typed = Kochab::Schema.from_json_schema({"properties" => {"a" => true}, "unevaluatedProperties" => {"type" => "integer"}}, strict: true)
+    assert_equal [["y"]], typed.validate(Kochab.parse('{"a":"x","x":1,"y":"z"}')).map(&:path)
+  end
+
+  def test_json_schema_entries_left_over_in_deep_documents
+    node = {"unevaluatedProperties" => false, "anyOf" => [{"properties" => {"list" => {"contains" => {"$ref" => "#/$defs/node"}, "unevaluatedItems" => false}}}]}
+    schema = Kochab::Schema.from_json_schema({"type" => "object", "$ref" => "#/$defs/node", "$defs" => {"node" => node}}, strict: true)
+    assert_empty schema.validate(Kochab.parse('{"list":[' * 40 + "{}" + "]}" * 40))
+  end
+
+  def test_strict_json_schema_roots_that_also_accept_other_values
+    schema = Kochab::Schema.from_json_schema({"oneOf" => [{"type" => "object", "required" => ["a"]}, {"type" => "string"}]}, strict: true)
+    assert_empty schema.validate(Kochab.parse('"name"'))
+    assert_empty schema.validate(Kochab.parse('{"a":1}'))
+    refute_empty schema.validate(Kochab.parse("{}"))
+    refute_empty schema.validate(Kochab.parse("1"))
+    assert_equal({"b" => 1}, schema.merge("b" => 1))
+    assert_raises(ArgumentError) { Kochab::Schema.from_json_schema({"type" => "string"}, strict: true) }
+  end
+
+  def test_json_schema_patterns_follow_ecma_262
+    schema = Kochab::Schema.from_json_schema({"properties" => {"a" => {"pattern" => "^[\\s\\d]+$"}, "b" => {"pattern" => "^.$"}, "c" => {"pattern" => "^\\S\\.$"}}}, strict: true)
+    assert_empty schema.validate(Kochab.parse(%({"a":"1 \u00a02","b":"x","c":"x."})))
+    problems = schema.validate(Kochab.parse(%({"a":"x","b":"\\r","c":"\u00a0."})))
+    assert_equal [["a"], ["b"], ["c"]], problems.map(&:path)
+    assert_equal 'Must match "^.$"', problems[1].message
+  end
+
   def test_json_schema_keywords_beyond_the_basic_subset_need_strict
     value = {"anyOf" => [{"$ref" => "https://example.com/schema.json"}], "pattern" => "^a", "required" => ["a"]}
     source = {"type" => "object", "properties" => {"v" => value}, "patternProperties" => {"^x" => {"type" => "integer"}}}
