@@ -126,7 +126,7 @@ class SchemaTest < Minitest::Test
       {"multipleOf" => 0.1} => [["0.3", "1", '"x"'], ["0.35"]],
       {"pattern" => "^a.c$"} => [['"abc"', "1"], ['"abcd"', '"x\\nabc"']],
       {"pattern" => "b[$^]"} => [['"ab$c"'], ['"ab"']],
-      {"uniqueItems" => true} => [["[1,2]", '[1,"1"]'], ["[1,1.0]", '[{"a":1},{"a":1.0}]']],
+      {"uniqueItems" => true} => [["[1,2]", '[1,"1"]', "[1,1.5]"], ["[1,1.0]", '[{"a":1},{"a":1.0}]']],
       {"contains" => {"type" => "string"}} => [['[1,"a"]'], ["[]", "[1]"]],
       {"contains" => {"const" => 1}, "minContains" => 0, "maxContains" => 1} => [["[]", "[1]"], ["[1,1]"]],
       {"prefixItems" => [{"type" => "string"}], "items" => false} => [["[]", '["a"]'], ["[1]", '["a",1]']],
@@ -141,6 +141,10 @@ class SchemaTest < Minitest::Test
       {"oneOf" => [{"type" => "integer"}, {"minimum" => 3}]} => [["2", "3.5"], ["3", "2.5"]],
       {"not" => {"type" => "string"}} => [["1"], ['"a"']],
       {"if" => {"minimum" => 10}, "then" => {"multipleOf" => 10}, "else" => {"minimum" => 1}} => [["20", "1"], ["11", "0"]],
+      {"allOf" => [{"contains" => {"type" => "string"}}], "unevaluatedItems" => false} => [['["a"]'], ['["a",1]']],
+      {"minProperties" => 1} => [["5", '{"a":1}'], ["{}"]],
+      {"minLength" => 3.0} => [['"abc"'], ['"ab"']],
+      {"exclusiveMinimum" => true, "uniqueItems" => false} => [["0", "[1,1]"], []],
       true => [["1"], []],
       false => [[], ["1", "null"]]
     }.each do |keywords, (accepted, rejected)|
@@ -151,15 +155,25 @@ class SchemaTest < Minitest::Test
   end
 
   def test_json_schema_alternatives_report_the_nested_problem
-    schema = Kochab::Schema.from_json_schema({"type" => "object", "properties" => {
-      "tab" => {"anyOf" => [{"type" => "integer"}, {"type" => "object", "properties" => {"size" => {"type" => "integer"}}}]}
-    }}, strict: true)
-    source = '{"tab":{"size":"wide"}}'
-    diagnostic = schema.validate(Kochab.parse(source)).fetch(0)
+    %w[anyOf oneOf].each do |keyword|
+      schema = Kochab::Schema.from_json_schema({"type" => "object", "properties" => {
+        "tab" => {keyword => [{"type" => "integer"}, {"type" => "object", "properties" => {"size" => {"type" => "integer"}}}]}
+      }}, strict: true)
+      source = '{"tab":{"size":"wide"}}'
+      diagnostic = schema.validate(Kochab.parse(source)).fetch(0)
 
-    assert_equal %w[tab size], diagnostic.path
-    assert_equal '"wide"', source.byteslice(diagnostic.range)
-    assert_equal [["tab"]], schema.validate(Kochab.parse('{"tab":null}')).map(&:path)
+      assert_equal %w[tab size], diagnostic.path
+      assert_equal '"wide"', source.byteslice(diagnostic.range)
+      assert_equal [["tab"]], schema.validate(Kochab.parse('{"tab":null}')).map(&:path)
+    end
+  end
+
+  def test_json_schema_reports_names_and_numbers_outside_json
+    schema = Kochab::Schema.from_json_schema({"properties" => {"names" => {"propertyNames" => {"maxLength" => 1}}, "n" => {"multipleOf" => 1}}}, strict: true)
+    source = '{"names":{"ab":1},"n":Infinity}'
+    problems = schema.validate(Kochab.parse(source, allow_nan: true))
+    assert_equal [%w[names ab], ["n"]], problems.map(&:path)
+    assert_equal ['"ab"', "Infinity"], problems.map { |problem| source.byteslice(problem.range) }
   end
 
   def test_json_schema_pattern_properties_describe_merge_and_validate
@@ -235,6 +249,7 @@ class SchemaTest < Minitest::Test
     assert_empty paths.call('{"a":1,"b":1,"c":1,"d":1}')
     assert_equal [["c"], ["x"]], paths.call('{"a":1,"c":"no","d":1,"x":1}')
     assert_equal [["list", 2]], paths.call('{"list":[1,"a",2]}')
+    assert_equal ["Unexpected entry", "Unknown field"], schema.validate(Kochab.parse('{"list":[1,2],"x":1}')).map(&:message)
 
     typed = Kochab::Schema.from_json_schema({"properties" => {"a" => true}, "unevaluatedProperties" => {"type" => "integer"}}, strict: true)
     assert_equal [["y"]], typed.validate(Kochab.parse('{"a":"x","x":1,"y":"z"}')).map(&:path)
@@ -387,5 +402,132 @@ class SchemaTest < Minitest::Test
       diagnostics = schema.validate(Kochab.parse(text))
       assert_equal [[[text[2]], range]], diagnostics.map { |diagnostic| [diagnostic.path, diagnostic.range] }, text
     end
+  end
+
+  def test_dsl_describes_every_kind_of_field
+    values = %w[a b]
+    schema = Kochab::Schema.define do
+      number "ratio", minimum: 0.5, deprecated: true
+      enum "flag", values: [true, false]
+      enum "mixed", values: ["a", 1]
+      enum "name", values: values
+      array "list", items: :string
+      map "counts", value: :integer
+      map "tables", value: ->(table) { table.integer "size" }
+      object("panel") { boolean "open" }
+    end
+    values << "c"
+    field = ->(*path) { schema.describe(path) }
+
+    assert_equal [:number, :boolean, :any, :string], %w[ratio flag mixed name].map { |name| field.call(name).type }
+    assert_equal [true, false], [field.call("ratio").deprecated, field.call("list", 0).deprecated]
+    assert_equal %w[a b], field.call("name").enum
+    assert field.call("name").enum.first.frozen?
+    assert_equal [:string, :string, ["list", 0]], [field.call("list").items, field.call("list", 3).type, field.call("list", 3).path]
+    assert_equal [:integer, [%w[tables * size]]], [field.call("counts").items.type, field.call("tables").items.map(&:path)]
+    [["list", -1], ["list", "x"], ["missing", "x"]].each { |path| assert_nil schema.describe(path) }
+    document = Kochab.parse('{"ratio":"x","flag":true,"panel":{"open":true}}')
+    assert_equal [["ratio"]], schema.validate(document).map(&:path)
+  end
+
+  def test_dsl_rejects_invalid_definitions
+    {
+      ArgumentError => [->(s) { s.object "x" }, ->(s) { 2.times { s.string "x" } }, ->(s) { s.map "x", value: :integer, default: {1 => 1} }],
+      TypeError => [->(s) { s.string "" }, ->(s) { s.string :x }, ->(s) { s.string "x", description: 1 }]
+    }.each { |error, blocks| blocks.each { |block| assert_raises(error) { Kochab::Schema.define(&block) } } }
+    assert_raises(ArgumentError) { Kochab::Schema.define }
+  end
+
+  def test_merge_adds_an_object_only_when_something_in_it_is_valid
+    schema = Kochab::Schema.define do
+      object("panel") { integer "size" }
+      map "tables", value: ->(table) { table.integer "size", default: 2 }
+      object("fixed") { integer "size", default: 1 }
+    end
+    {
+      {"panel" => {}} => {"panel" => {}},
+      {"panel" => {"extra" => 1}} => {"panel" => {"extra" => 1}},
+      {"panel" => {"size" => "x"}} => {},
+      {"tables" => {}} => {"tables" => {}},
+      {"tables" => {"a" => 1}} => {},
+      {"tables" => {1 => {}, "a" => {}}} => {"tables" => {"a" => {"size" => 2}}},
+      {"fixed" => 1} => {}
+    }.each { |layer, expected| assert_equal({"fixed" => {"size" => 1}}.merge(expected), schema.merge(layer), layer.inspect) }
+  end
+
+  def test_json_schema_fields_describe_the_source
+    source = {"type" => "object", "properties" => {
+      "mode" => {"type" => %w[string null], "enum" => ["a", nil], "default" => "a", "description" => +"Mode"},
+      "list" => {"type" => "array", "items" => {"type" => "string"}},
+      "sizes" => {"dependentRequired" => {"a" => ["b"]}}
+    }}
+    schema = Kochab::Schema.from_json_schema(source, strict: true)
+    source["properties"]["mode"]["enum"] << "b"
+    source["properties"]["mode"]["description"] << "l"
+    source["properties"]["sizes"]["dependentRequired"]["a"] << "c"
+
+    assert_equal [%i[string null], "a", "Mode", ["a", nil], false], schema.describe(["mode"]).to_a.values_at(1, 2, 3, 4, 8)
+    assert_equal :string, schema.describe(["list"]).items
+    problems = schema.validate(Kochab.parse('{"mode":"b","sizes":{"a":1}}'))
+    assert_equal [["mode"], %w[sizes b]], problems.map(&:path)
+    assert_empty schema.validate(Kochab.parse('{"mode":null,"sizes":{"c":1}}'))
+    assert_equal [["mode"]], schema.validate(Kochab.parse('{"mode":1}')).map(&:path)
+  end
+
+  def test_json_schema_shared_definitions_keep_what_stands_beside_the_reference
+    source = {"type" => "object", "$defs" => {"n" => {"type" => "integer", "description" => "shared"}}, "properties" => {
+      "a" => {"$ref" => "#/$defs/n"}, "b" => {"$ref" => "#/$defs/n", "description" => "own"}, "c" => {"$ref" => "#/$defs/n", "maximum" => 3}}}
+    schema = Kochab::Schema.from_json_schema(source, strict: true)
+    assert_equal %w[shared own shared], %w[a b c].map { |name| schema.describe([name]).description }
+    assert_equal [:integer] * 3, %w[a b c].map { |name| schema.describe([name]).type }
+    document = Kochab.parse('{"a":4,"b":4,"c":4}')
+    assert_equal [["c"]], schema.validate(document).map(&:path)
+    assert_empty Kochab::Schema.from_json_schema(source).validate(document)
+  end
+
+  def test_json_schema_defaults_and_fields_of_definitions_inside_themselves
+    tree = {"type" => "object", "properties" => {"size" => {"type" => "integer", "default" => 1}, "left" => {"$ref" => "#/$defs/tree"}}}
+    schema = Kochab::Schema.from_json_schema({"type" => "object", "$defs" => {"tree" => tree},
+      "properties" => {"a" => {"$ref" => "#/$defs/tree"}, "b" => {"$ref" => "#/$defs/tree"}}})
+    assert_equal({"a" => {"size" => 1}, "b" => {"size" => 1}}, schema.defaults)
+    assert_equal [["a"], %w[a size], ["b"], %w[b size]], schema.fields.map(&:path)
+    assert_equal ["a"], schema.describe(%w[a left]).path
+  end
+
+  def test_json_schema_references_into_arrays_and_embedded_schemas
+    list = Array.new(12) { |index| {"const" => index} }
+    source = {"$defs" => {"list" => {"anyOf" => list}, "named" => {"allOf" => [{"$anchor" => "size", "type" => "integer"}]}, "" => {"type" => "string"}},
+      "properties" => {"index" => {"$ref" => "#/$defs/list/anyOf/10"}, "name" => {"$ref" => "#size"}, "empty" => {"$ref" => "#/$defs/"},
+        "own" => {"$id" => "https://example.com/own.json", "allOf" => [{"$ref" => "#/$defs/named"}]}}}
+    schema = Kochab::Schema.from_json_schema(source, strict: true)
+    assert_empty schema.validate(Kochab.parse('{"index":10,"name":1,"empty":"","own":1}'))
+    problems = schema.validate(Kochab.parse('{"index":11,"name":"x","empty":1,"own":"x"}'))
+    assert_equal [["index"], ["name"], ["empty"], ["own"]], problems.map(&:path)
+
+    old = {"$schema" => "http://json-schema.org/draft-04/schema#", "properties" => {"n" => {"$ref" => "https://example.com/other.json#size"}}}
+    other = {"definitions" => {"size" => {"id" => "#size", "type" => "integer"}}}
+    schema = Kochab::Schema.from_json_schema(old, schemas: {"https://example.com/other.json" => other})
+    assert_equal [["n"]], schema.validate(Kochab.parse('{"n":"x"}')).map(&:path)
+  end
+
+  def test_json_schema_dynamic_references_need_strict
+    source = {"type" => "object", "$defs" => {"n" => {"$dynamicAnchor" => "n", "type" => "integer"}}, "properties" => {"v" => {"$dynamicRef" => "#n"}}}
+    document = Kochab.parse('{"v":"x"}')
+    assert_equal [["v"]], Kochab::Schema.from_json_schema(source, strict: true).validate(document).map(&:path)
+    assert_empty Kochab::Schema.from_json_schema(source).validate(document)
+  end
+
+  def test_json_schema_rejects_keywords_of_the_wrong_type
+    {
+      TypeError => [{"description" => 1}, {"pattern" => 1}, {"deprecated" => "yes"}, {"uniqueItems" => 1}, {"properties" => []},
+        {"patternProperties" => []}, {"properties" => {1 => {}}}, {"required" => "a"}, {"required" => [1]}, {"items" => nil}, {"minLength" => 2.5}],
+      ArgumentError => [{"type" => 1}, {"type" => []}, {"multipleOf" => 0}, {"$ref" => 1}]
+    }.each do |error, schemas|
+      schemas.each do |keywords|
+        assert_raises(error, keywords.inspect) { Kochab::Schema.from_json_schema({"type" => "object", "properties" => {"v" => keywords}}, strict: true) }
+      end
+    end
+    assert_raises(TypeError) { Kochab::Schema.from_json_schema(nil) }
+    assert_raises(ArgumentError) { Kochab::Schema.from_json_schema({}) }
   end
 end

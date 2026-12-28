@@ -118,4 +118,51 @@ class ParserTest < Minitest::Test
     [0, 513, "2", nil].each { |depth| assert_raises(ArgumentError) { Kochab.parse("1", max_depth: depth) } }
     assert_raises(TypeError) { Kochab.parse(1) }
   end
+
+  def test_positions_at_the_borders_of_lines_and_characters
+    text = "[\"\u3042\u{ffff}\u{10000}\",\n1]"
+    document = Kochab.parse(text)
+    [[0, 0, 0], [2, 0, 2], [5, 0, 3], [8, 0, 4], [12, 0, 6], [15, 1, 0], [text.bytesize, 1, 2]].each do |offset, line, character|
+      assert_equal [line, character], document.utf16_position_at(offset)
+      assert_equal offset, document.offset_at_utf16_position(line, character)
+    end
+    [-1, 3, text.bytesize + 1, "1"].each { |offset| assert_raises(RangeError) { document.utf16_position_at(offset) } }
+    assert_raises(RangeError) { document.offset_at_utf16_position(0, 9) }
+    assert_nil document.node_at(1.5)
+    assert_equal [1], Kochab.parse('["a""b"]').path_at(4)
+  end
+
+  def test_recovery_reports_where_each_problem_is
+    {
+      '{"a":,"b":1}' => [{"a" => nil, "b" => 1}, [[:expected_value, 5...6]]],
+      '{"a":x,"b":2}' => [{"a" => nil, "b" => 2}, [[:invalid_token, 5...6], [:expected_value, 5...6]]],
+      "[1}, 2]" => [[1, 2], [[:mismatched_bracket, 2...3], [:unexpected_comma, 3...4]]],
+      "[,1]" => [[1], [[:unexpected_comma, 1...2]]],
+      '{"a":1,"a":2}' => [{"a" => 2}, [[:duplicate_key, 7...10]]],
+      '["b\\x"]' => [["b\\x"], [[:invalid_string, 1...6]]],
+      "[1] /* x ] 2" => [[1], [[:unterminated_comment, 4...12]]]
+    }.each do |text, (value, errors)|
+      document = Kochab.parse(text)
+      assert_equal [value, errors], [document.value, document.errors.map { |error| [error.code, error.range] }], text
+    end
+    assert_equal ["/* x ] 2"], Kochab.parse("[1] /* x ] 2").comments.map(&:text)
+    assert_equal [:invalid_encoding, 0...5], Kochab.parse("[\"\xff\"]").errors.first.to_a.first(2).reverse
+    error = assert_raises(Kochab::ParseError) { Kochab.parse("\uFEFF1", strict: true) }
+    assert_equal [[:unexpected_bom, 0...3]], error.errors.map { |entry| [entry.code, entry.range] }
+    limited = Kochab.parse("[[1] ]", max_depth: 1)
+    assert_equal 1...4, limited.root.children.first.range
+    assert Kochab.parse("[1]", max_depth: 1).valid?
+    assert_equal %i[null boolean boolean], Kochab.parse("[null,true,false]").root.children.map(&:kind)
+  end
+
+  def test_comments_that_touch_values
+    assert_equal ["/*c*/"], Kochab.parse("/*c*/[1]").root.leading_comments.map(&:text)
+    ["[1/*c*/,2]", "[0, 1 /*c*/]"].each do |text|
+      value = Kochab.parse(text).root.children.find { |child| child.value == 1 }
+      assert_equal "/*c*/", value.trailing_comment&.text, text
+    end
+    document = Kochab.parse("// A\n// B\n\n\n// C\n1")
+    assert_equal ["// A", "// B"], document.floating_comments.map(&:text)
+    assert_equal ["// C"], document.root.leading_comments.map(&:text)
+  end
 end

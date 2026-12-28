@@ -171,4 +171,35 @@ class EditingTest < Minitest::Test
     assert_nil document.range_of(["b", "c"])
     assert_raises(Kochab::ParseError) { Kochab.parse('{"a":1,}', trailing_commas: false).remove(["a"]) }
   end
+
+  def test_apply_orders_edits_and_checks_only_text_that_is_utf8
+    edit = ->(offset, length, text) { Kochab::TextEdit.new(offset: offset, length: length, text: text) }
+    assert_equal "aYXc", Kochab.apply("abc", [edit.call(1, 1, "X"), edit.call(1, 0, "Y")])
+    assert_equal "\x81".b, Kochab.apply("\u3042".b, [edit.call(0, 1, ""), edit.call(2, 1, "")])
+    assert_raises(ArgumentError) { Kochab.apply("a", [edit.call(1, -1, "")]) }
+    assert_raises(ArgumentError) { Kochab.apply("a\u00e9", [edit.call(0, 2, "")]) }
+    assert_raises(TypeError) { Kochab.apply(1, []) }
+  end
+
+  def test_insert_follows_the_layout_around_it
+    {
+      ['{"a":1}', ["b"]] => '{"a":1, "b": 2}',
+      ['{"a":1 }', ["b"]] => '{"a":1, "b": 2}',
+      ['{"a":1,}', ["b"]] => '{"a":1, "b": 2,}',
+      ['{"a":{"b":1} }', ["a", "c"]] => '{"a":{"b":1, "c": 2} }',
+      ["{/* x */}", ["b"]] => '{/* x */ "b": 2}',
+      ["{\n\t\"a\": 1\n}", ["b"]] => "{\n\t\"a\": 1,\n\t\"b\": 2\n}",
+      ["{\n  \"x\": {\n  \"a\": 1\n  }\n}", ["x", "b"]] => "{\n  \"x\": {\n  \"a\": 1,\n    \"b\": 2\n  }\n}",
+      ["{\n  \"a\": 1\n      }", ["b"]] => "{\n  \"a\": 1,\n      \n  \"b\": 2\n}",
+      ["[1]", [0]] => "[2, 1]"
+    }.each { |(source, path), expected| assert_equal expected, Kochab.apply(source, Kochab.parse(source).insert(path, 2)) }
+
+    source = '{"a":1,"b":2,"c":3}'
+    assert_equal '{"a":1,"d": 4, "b":2,"c":3}', Kochab.apply(source, Kochab.parse(source).insert(["d"], 4, after: "a"))
+    assert_raises(Kochab::ParseError) { Kochab.parse("").set(["a"], 1, create_parents: true) }
+  end
+
+  def test_format_accepts_zero_and_keeps_a_token_out_of_a_line_comment
+    assert_equal "[\n1 // x\n,\n2\n]\n", Kochab.format("[1 // x\n,2]", indent: 0, keep_blank_lines: 0)
+  end
 end
