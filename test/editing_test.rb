@@ -55,6 +55,9 @@ class EditingTest < Minitest::Test
     duplicate = Kochab.parse('{"a":1,"a":2}')
     assert_equal({}, Kochab.parse(Kochab.apply(duplicate.text, duplicate.remove(["a"]))).value)
     assert_empty duplicate.remove(["missing"])
+    {'{"b":0,"a":1,"a":2}' => '{"b":0}', '{"a":3,"b":0,"a":1,"a":2,"a":4}' => '{"b":0}', '{"b":0,"a":1,"a":2,}' => '{"b":0,}'}.each do |text, expected|
+      assert_equal expected, Kochab.apply(text, Kochab.parse(text).remove(["a"]))
+    end
   end
 
   def test_array_edits_match_ruby_array_operations

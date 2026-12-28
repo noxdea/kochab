@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Leave no comma behind when a removed key is repeated at the end of an object.
+
 ## 0.2.2 — 2026-12-28
 
 - Resolve JSON Schema references by URI: to an `$id` in the same schema, and to

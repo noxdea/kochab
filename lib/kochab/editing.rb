@@ -27,16 +27,17 @@ module Kochab
       return [] unless entry
       raise ParseError, errors unless valid?
 
-      entries = entry.kind == :property ? entry.parent.children.select { |child| child.key == entry.key } : [entry]
-      edits = entries.flat_map do |child|
+      siblings = entry.parent.children
+      entries = entry.kind == :property ? siblings.select { |child| child.key == entry.key } : [entry]
+      # The last sibling has no comma after it, so its run of removed entries gives up the comma before it.
+      last_run = siblings.reverse.zip(entries.reverse).take_while { |sibling, child| sibling.equal?(child) }.last&.first
+      entries.flat_map do |child|
         result = [TextEdit.new(offset: child.range.begin, length: child.range.size, text: "")]
-        following = token_after(child.range.end)
-        preceding = token_before(child.range.begin)
-        comma = following&.kind == :comma ? following : (preceding if preceding&.kind == :comma)
-        result << TextEdit.new(offset: comma.range.begin, length: 1, text: "") if comma
+        comma = token_after(child.range.end)
+        comma = token_before(last_run.range.begin) unless comma&.kind == :comma
+        result << TextEdit.new(offset: comma.range.begin, length: 1, text: "") if comma&.kind == :comma
         result
       end
-      edits.uniq { |edit| [edit.offset, edit.length] }
     end
 
     # Insert a new object key (optionally after another key) or an array index.
