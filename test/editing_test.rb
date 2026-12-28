@@ -132,4 +132,43 @@ class EditingTest < Minitest::Test
     assert_raises(Kochab::ParseError) { Kochab.format('{invalid}') }
     assert_raises(ArgumentError) { Kochab.format('{}', indent: -1) }
   end
+
+  def test_format_lays_out_every_kind_of_token
+    source = "\uFEFF{ // top\n\n\n\n\"a\":[1,2 , {}, []], /* b */ \"b\" : {\"c\":null}\n\n,\"d\":[\n// only\n] // end\n}\n"
+    assert_equal "\uFEFF" + <<~JSONC, Kochab.format(source)
+      { // top
+
+        "a": [
+          1,
+          2,
+          {},
+          []
+        ], /* b */ "b": {
+          "c": null
+        },
+        "d": [
+          // only
+        ] // end
+      }
+    JSONC
+    assert_equal "[\r\n    1 /* x */,\r\n    2\r\n]\r\n", Kochab.format("[1 /* x */,\r\n\r\n2]", indent: 4, keep_blank_lines: 0)
+    assert_equal "1\n", Kochab.format(" 1 ")
+    [{indent: -1}, {indent: "2"}, {keep_blank_lines: -1}, {keep_blank_lines: nil}].each { |options| assert_raises(ArgumentError) { Kochab.format("1", **options) } }
+    assert_raises(Kochab::ParseError) { Kochab.format("[") }
+  end
+
+  def test_insert_and_remove_name_the_argument_that_is_wrong
+    source = '{"a":[1],"b":2}'
+    document = Kochab.parse(source)
+    assert_equal '{"a":[1],"c": 3, "b":2}', Kochab.apply(source, document.insert(["c"], 3, after: "a"))
+    {
+      KeyError => [-> { document.insert(["c"], 3, after: "z") }, -> { document.insert(["b", "c"], 3) }],
+      ArgumentError => [-> { document.insert(["a", 1], 3, after: "z") }, -> { document.insert(["a"], 3) }, -> { document.remove([]) }],
+      IndexError => [-> { document.insert(["a", -1], 3) }, -> { document.insert(["a", 2], 3) }],
+      TypeError => [-> { document.insert([1], 3) }, -> { document.insert([], 3) }, -> { document.insert("c", 3) }, -> { document.range_of("a") },
+        -> { document.range_of([1]) }, -> { document.range_of(["a", "0"]) }, -> { document.range_of(["a", -1]) }]
+    }.each { |error, calls| calls.each_with_index { |call, index| assert_equal error, assert_raises(StandardError, "#{error} #{index}", &call).class } }
+    assert_nil document.range_of(["b", "c"])
+    assert_raises(Kochab::ParseError) { Kochab.parse('{"a":1,}', trailing_commas: false).remove(["a"]) }
+  end
 end

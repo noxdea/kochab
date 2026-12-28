@@ -376,4 +376,16 @@ class SchemaTest < Minitest::Test
     looped = {"$ref" => "#/$defs/loop"}
     assert_raises(ArgumentError) { Kochab::Schema.from_json_schema(looped.merge("$defs" => {"loop" => looped})) }
   end
+
+  def test_json_schema_limits_at_their_borders
+    schema = Kochab::Schema.from_json_schema({"type" => "object", "properties" => {
+      "n" => {"type" => "number", "exclusiveMinimum" => 1, "exclusiveMaximum" => 5}, "s" => {"type" => "string", "minLength" => 2},
+      "a" => {"type" => "array", "minItems" => 1, "maxItems" => 2}
+    }}, strict: true)
+    ['{"n":4.9}', '{"n":1.1}', '{"s":"ab"}', '{"a":[1]}', '{"a":[1,2]}'].each { |text| assert_empty schema.validate(Kochab.parse(text)), text }
+    {'{"n":5}' => 5...6, '{"n":1}' => 5...6, '{"s":"a"}' => 5...8, '{"a":[]}' => 5...7, '{"a":[1,2,3]}' => 5...12}.each do |text, range|
+      diagnostics = schema.validate(Kochab.parse(text))
+      assert_equal [[[text[2]], range]], diagnostics.map { |diagnostic| [diagnostic.path, diagnostic.range] }, text
+    end
+  end
 end

@@ -102,4 +102,20 @@ class ParserTest < Minitest::Test
     assert doc.valid?
     assert_equal({expected => expected}, doc.value)
   end
+
+  def test_positions_and_paths_outside_the_document
+    document = Kochab.parse("{\"é\":\"😀x\",\r\n\"b\":[1,2]}")
+    assert_equal [0, 1, 2, 4, 11, 16], [[0, 0], [0, 1], [0, 2], [0, 3], [0, 8], [1, 0]].map { |line, character| document.offset_at_utf16_position(line, character) }
+    [[0, 99], [2, 0], [0, -1], [-1, 0], ["0", 0], [0, nil]].each { |line, character| assert_raises(RangeError) { document.offset_at_utf16_position(line, character) } }
+    assert_equal ["b", 1], document.path_at(document.text.b.index("2"))
+    assert_equal [], document.path_at(0)
+    [-1, document.text.bytesize, "1", nil].each { |offset| assert_nil document.path_at(offset) }
+  end
+
+  def test_depth_limit_counts_containers
+    assert Kochab.parse("[[1]]", max_depth: 2).valid?
+    assert_equal [:depth_limit], Kochab.parse("[[[1]]]", max_depth: 2).errors.map(&:code)
+    [0, 513, "2", nil].each { |depth| assert_raises(ArgumentError) { Kochab.parse("1", max_depth: depth) } }
+    assert_raises(TypeError) { Kochab.parse(1) }
+  end
 end
