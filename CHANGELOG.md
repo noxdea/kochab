@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 — 2026-12-28
 
 - Resolve JSON Schema references by URI: to an `$id` in the same schema, and to
   the schemas passed in `schemas:`. Every reference with a URI raised.
